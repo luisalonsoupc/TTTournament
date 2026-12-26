@@ -12,16 +12,18 @@ const context = {
   escapeHtml: (value) => String(value).replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[character]),
-  Math, Set, Map, Date,
+  Math, Set, Map, Date, state: { editingMatch: null },
 };
 vm.createContext(context);
 vm.runInContext(`${functions}; this.createTournament=createTournament; this.standings=standings; this.selectMainQualifiers=selectMainQualifiers; this.setWinner=setWinner; this.addKnockoutFromGroups=addKnockoutFromGroups; this.advanceBracket=advanceBracket; this.maybeCreateNoGroupsConsolation=maybeCreateNoGroupsConsolation; this.canEditMatchResult=canEditMatchResult; this.updateTournamentStatus=updateTournamentStatus; this.makeRoundMatches=makeRoundMatches; this.groupAwareBracketSlots=groupAwareBracketSlots;`, context);
 const groupScheduler = source.slice(source.indexOf("function orderedGroupMatches"), source.indexOf("function orderedMatches"));
 vm.runInContext(`${groupScheduler}; this.orderedGroupMatches=orderedGroupMatches;`, context);
+const matchRendering = source.slice(source.indexOf("function orderedMatches"), source.indexOf("function renderGroups"));
+vm.runInContext(`${matchRendering}; this.matchCard=matchCard; this.renderMatchList=renderMatchList;`, context);
 const roundLabels = source.slice(source.indexOf("function eliminationRoundLabel"), source.indexOf("function renderKnockout"));
 vm.runInContext(`${roundLabels}; this.eliminationRoundLabel=eliminationRoundLabel;`, context);
 const bracketTree = source.slice(source.indexOf("function renderBracketTree"), source.indexOf("function enableBracketDrag"));
-vm.runInContext(`${bracketTree}; this.renderBracketTree=renderBracketTree;`, context);
+vm.runInContext(`${bracketTree}; this.renderBracketTree=renderBracketTree; this.renderPrintPendingMatches=renderPrintPendingMatches;`, context);
 const classificationFunctions = source.slice(source.indexOf("function finalStageRanking"), source.indexOf("function renderBracketTree"));
 vm.runInContext(`${classificationFunctions}; this.finalStageRanking=finalStageRanking; this.renderFinalClassification=renderFinalClassification;`, context);
 
@@ -236,12 +238,90 @@ test("el esquema muestra todas las rondas futuras, vacías y conectadas", () => 
   })), settings: { bestOf: 1, mode: "knockout", consolation: false } });
   const firstRound = tournament.matches.filter((match) => match.stage === "main" && match.round === 1);
   firstRound[0].winnerId = firstRound[0].player1Id;
+  firstRound[0].status = "completed";
   const tree = context.renderBracketTree(tournament, "main", firstRound, 3);
   assert.equal((tree.match(/class="bracket-node(?: |")/g) || []).length, 7);
   assert.equal((tree.match(/<path d=/g) || []).length, 3);
   assert.ok((tree.match(/Jugador 1/g) || []).length >= 2);
-  assert.match(tree, /class="bracket-player "><\/div>/);
+  assert.match(tree, /class="score-player "><\/span>/);
   assert.doesNotMatch(tree, /Por decidir/);
+});
+
+test("el esquema solo muestra ganadores confirmados junto a jugadores clasificados por BYE", () => {
+  const players = ["Libre", "Pendiente A", "Pendiente B"].map((name, index) => ({ id: `p${index}`, name }));
+  const tournament = { players };
+  for (const stage of ["main", "consolation"]) {
+    for (const slots of [["p0", null, "p1", "p2"], ["p1", "p2", "p0", null]]) {
+      const entries = players.map((player) => ({ playerId: player.id }));
+      const matches = context.makeRoundMatches(entries, stage, 1, [], slots);
+      const pending = matches.find((match) => !match.bye);
+      assert.equal(pending.winnerId, null);
+      const finalNames = () => {
+        const finalColumn = context.renderBracketTree(tournament, stage, matches, 2)
+          .split('<section class="bracket-round"')[2];
+        return [...finalColumn.matchAll(/<span class="score-player [^"]*">([^<]*)<\/span>/g)]
+          .map((match) => match[1]);
+      };
+      assert.deepEqual(finalNames().sort(), ["", "Libre"]);
+      pending.winnerId = pending.player1Id;
+      assert.deepEqual(finalNames().sort(), ["", "Libre"]);
+      pending.status = "completed";
+      pending.sets = [[5, 11]];
+      pending.winnerId = pending.player2Id;
+      assert.deepEqual(finalNames().sort(), ["Libre", "Pendiente B"]);
+    }
+  }
+});
+
+test("muestra los puntos de cada set junto al jugador correspondiente en listas y cuadros", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: [
+    { name: "Jugador A", seed: 1 }, { name: "Jugador B", seed: 2 },
+  ], settings: { bestOf: 3, mode: "knockout", consolation: false } });
+  const match = tournament.matches[0];
+  match.sets = [[11, 6], [8, 11], [12, 10]];
+  match.winnerId = match.player1Id;
+  match.status = "completed";
+  const list = context.matchCard(tournament, match, null, false);
+  const tree = context.renderBracketTree(tournament, "main", [match], 1);
+  for (const html of [list, tree]) {
+    const rows = [...html.matchAll(/<div class="score-row">([\s\S]*?)<\/div>/g)].map((item) => item[1]);
+    assert.equal(rows.length, 2);
+    assert.match(rows[0], /Jugador A.*>11<\/span>.*>8<\/span>.*>12<\/span>/);
+    assert.match(rows[1], /Jugador B.*>6<\/span>.*>11<\/span>.*>10<\/span>/);
+  }
+});
+
+test("la lista para imprimir incluye solo partidos pendientes de la fase y puestos del Open", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 4 }, (_, index) => ({
+    name: `Jugador ${index + 1}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: false } });
+  const [completed, pending] = tournament.matches;
+  completed.status = "completed";
+  completed.sets = [[11, 5]];
+  completed.winnerId = completed.player1Id;
+  const placement = { ...pending, id: "placement", stage: "placement", placementFor: "main", placementStart: 3, placementEnd: 4 };
+  tournament.matches.push(placement, { ...pending, id: "other-open", stage: "consolation" });
+  const html = context.renderPrintPendingMatches(tournament, "main");
+  assert.match(html, new RegExp(`data-result="${pending.id}"`));
+  assert.match(html, /data-result="placement"/);
+  assert.doesNotMatch(html, new RegExp(`data-result="${completed.id}"`));
+  assert.doesNotMatch(html, /data-result="other-open"/);
+  pending.status = "completed";
+  placement.status = "completed";
+  assert.match(context.renderPrintPendingMatches(tournament, "main"), /No hay partidos pendientes/);
+});
+
+test("la lista para imprimir grupos excluye los partidos ya jugados", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 4 }, (_, index) => ({
+    name: `Jugador ${index + 1}`,
+  })), settings: { bestOf: 1, mode: "groups", groupCount: 2, groupMethod: "seed", mainQualifiers: 2 } });
+  const [completed, pending] = tournament.matches;
+  completed.status = "completed";
+  completed.sets = [[11, 5]];
+  completed.winnerId = completed.player1Id;
+  const html = context.renderPrintPendingMatches(tournament, "group");
+  assert.match(html, new RegExp(`data-result="${pending.id}"`));
+  assert.doesNotMatch(html, new RegExp(`data-result="${completed.id}"`));
 });
 
 test("genera partidos por puestos y clasificación completa al terminar", () => {

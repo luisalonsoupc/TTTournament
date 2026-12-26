@@ -251,7 +251,7 @@ function makeRoundMatches(entries, stage, round, previousLosers = [], playerSlot
     if (!one && !two) continue;
     const match = {
       id: id(), stage, round, slot: i / 2 + 1, player1Id: one, player2Id: two,
-      sets: [], winnerId: one || two, loserId: null, status: one && two ? "pending" : "bye", bye: !one || !two, umpireId: null,
+      sets: [], winnerId: one && two ? null : one || two, loserId: null, status: one && two ? "pending" : "bye", bye: !one || !two, umpireId: null,
     };
     if (match.status === "bye") match.status = "completed";
     if (stage !== "group" && match.player1Id && match.player2Id) {
@@ -881,6 +881,15 @@ function orderedMatches(tournament, matches) {
   return ordered;
 }
 
+function renderScoreRows(match, first, second) {
+  const rows=[first,second].map((name,index)=>{
+    const playerId=index===0?match.player1Id:match.player2Id;
+    const winner=playerId&&match.status==="completed"&&match.winnerId===playerId;
+    return `<div class="score-row"><span class="score-player ${winner?"winner":""}">${escapeHtml(name)}</span>${match.sets.map((set)=>`<span class="score-point">${escapeHtml(set[index])}</span>`).join("")}</div>`;
+  });
+  return `<div class="score-rows" style="--set-count:${match.sets.length}">${rows.join("")}</div>`;
+}
+
 function matchCard(tournament, match, scheduleIndex, editable) {
   const p1=match.player1Id?playerName(tournament,match.player1Id):match.bye?"BYE":"Por decidir";
   const p2=match.player2Id?playerName(tournament,match.player2Id):match.bye?"BYE":"Por decidir";
@@ -892,11 +901,10 @@ function matchCard(tournament, match, scheduleIndex, editable) {
     :match.stage==="placement"
       ?`${match.placementFor==="main"?"Open A":"Open B"} · Puestos ${match.placementStart}–${match.placementEnd}`
       :`${match.stage==="main"?"Open A":"Open B"} · ${eliminationRoundLabel(match.round,totalRounds)}`;
-  const score=match.sets.map((set)=>`${set[0]}-${set[1]}`).join(", ");
   const umpire=match.umpireId?playerName(tournament,match.umpireId):"Por asignar";
   return `<article class="match-card"><div class="match-top"><span class="badge ${match.status==="completed"?"done":"pending"}">${escapeHtml(stageLabel)}</span><span class="subtle">${scheduleIndex?`Partido ${scheduleIndex} · `:""}${match.bye?"BYE":match.status==="completed"?"Finalizado":"Pendiente"}</span></div>
-    <div class="match-versus"><span class="match-player">${escapeHtml(p1)}${match.status==="completed"&&match.winnerId===match.player1Id?" ✓":""}</span><span class="vs">VS</span><span class="match-player">${escapeHtml(p2)}${match.status==="completed"&&match.winnerId===match.player2Id?" ✓":""}</span></div>
-    <div class="match-result"><span class="scoreline">${match.status==="completed"?(score||"Pasa por BYE"):`Árbitro: ${escapeHtml(umpire)}`}</span>
+    ${renderScoreRows(match,p1,p2)}
+    <div class="match-result"><span class="scoreline">${match.bye?"Pasa por BYE":`Árbitro: ${escapeHtml(umpire)}`}</span>
     ${match.status==="pending"||editable?`<button class="button button-outline" data-result="${match.id}">${match.status==="completed"?"Editar resultado":"Anotar resultado"}</button>`:""}</div>
     ${state.editingMatch===match.id?scoreForm(tournament,match):""}</article>`;
 }
@@ -934,6 +942,7 @@ function renderGroups(tournament) {
   }).join("")}<p class="standings-note">Desempates: enfrentamientos directos entre empatados, diferencia de sets y diferencia de puntos.</p>
     ${bracketControls}
     <div class="section-head"><h2>Partidos de grupo</h2><span class="status-filter">${tournament.matches.filter((match)=>match.stage==="group"&&match.status==="completed").length}/${tournament.matches.filter((match)=>match.stage==="group").length} completados</span></div>
+    <div class="print-controls"><button class="button button-outline" data-print-pending="group">Imprimir partidos pendientes</button></div>
     ${renderMatchList(tournament,tournament.matches.filter((match)=>match.stage==="group"))}</div>`;
 }
 
@@ -953,7 +962,8 @@ function renderKnockout(tournament,stage) {
   const totalRounds=firstRoundCount?Math.log2(firstRoundCount)+1:rounds.length;
   const entrantCount=new Set(matches.filter((match)=>match.round===1).flatMap((match)=>[match.player1Id,match.player2Id]).filter(Boolean)).size;
   const view=state.bracketViews[stage]||"list";
-  const controls=`<div class="bracket-view-controls"><button class="button ${view==="list"?"button-lime":"button-outline"}" data-bracket-view="list">Lista</button><button class="button ${view==="tree"?"button-lime":"button-outline"}" data-bracket-view="tree">Cuadro esquemático</button></div>`;
+  const controls=`<div class="bracket-view-controls"><button class="button ${view==="list"?"button-lime":"button-outline"}" data-bracket-view="list">Lista</button><button class="button ${view==="tree"?"button-lime":"button-outline"}" data-bracket-view="tree">Cuadro esquemático</button></div>
+    <div class="print-controls"><button class="button button-outline" data-print-pending="${stage}">Imprimir partidos pendientes</button><button class="button button-outline" data-print-bracket="${stage}">Imprimir cuadro esquemático</button></div>`;
   const content=view==="tree"?renderBracketTree(tournament,stage,matches,totalRounds):rounds.map((round)=>{
     const matchesInRound=matches.filter((match)=>match.round===round);
     const label=eliminationRoundLabel(round,totalRounds);
@@ -1037,8 +1047,10 @@ function renderBracketTree(tournament,stage,matches,totalRounds) {
         continue;
       }
       const previous=sortedRounds[round-2];
-      const one=previous?.[(index*2)]?.winnerId||null;
-      const two=previous?.[(index*2)+1]?.winnerId||null;
+      const firstParent=previous?.[index*2];
+      const secondParent=previous?.[(index*2)+1];
+      const one=firstParent?.status==="completed"?firstParent.winnerId:null;
+      const two=secondParent?.status==="completed"?secondParent.winnerId:null;
       roundMatches.push({
         round,slot:index+1,player1Id:one,player2Id:two,sets:[],winnerId:null,status:"pending",bye:false,
       });
@@ -1052,7 +1064,7 @@ function renderBracketTree(tournament,stage,matches,totalRounds) {
       const target=sortedRounds[roundIndex][targetIndex];
       const actual=actualMatches.get(`${roundIndex+1}:${target.slot}`);
       const mappedParents=actual?[target.player1Id,target.player2Id].filter(Boolean)
-        .map((playerId)=>previous.findIndex((match)=>match.winnerId===playerId)).filter((index)=>index>=0):[];
+        .map((playerId)=>previous.findIndex((match)=>match.status==="completed"&&match.winnerId===playerId)).filter((index)=>index>=0):[];
       const parents=mappedParents.length===2?mappedParents:[targetIndex*2,targetIndex*2+1];
       const startX=(roundIndex-1)*columnStep+nodeWidth;
       const endX=roundIndex*columnStep;
@@ -1069,12 +1081,11 @@ function renderBracketTree(tournament,stage,matches,totalRounds) {
     const nodes=sortedRounds[roundIndex].map((match,index)=>{
       const first=match.player1Id?playerName(tournament,match.player1Id):"";
       const second=match.player2Id?playerName(tournament,match.player2Id):match.bye?"BYE":"";
-      const result=match.bye?"BYE":match.sets.map((set)=>`${set[0]}-${set[1]}`).join(", ")||"Pendiente";
+      const result=match.bye?"BYE":match.status==="completed"?"Finalizado":"Pendiente";
       const umpire=match.umpireId?`Árbitro: ${escapeHtml(playerName(tournament,match.umpireId))}`:"";
       const position=titleHeight+top+index*rowStep*2**roundIndex;
       return `<article class="bracket-node ${match.status==="completed"?"complete":""}" style="top:${position}px;margin-bottom:${gap}px">
-        <div class="bracket-player ${match.winnerId===match.player1Id&&match.status==="completed"?"winner":""}">${escapeHtml(first)}</div>
-        <div class="bracket-player ${match.winnerId===match.player2Id&&match.status==="completed"?"winner":""}">${escapeHtml(second)}</div>
+        ${renderScoreRows(match,first,second)}
         <div class="bracket-node-footer"><span>${escapeHtml(result)}</span>${umpire?`<span>${umpire}</span>`:""}</div>
       </article>`;
     }).join("");
@@ -1083,6 +1094,64 @@ function renderBracketTree(tournament,stage,matches,totalRounds) {
   return `<p class="bracket-drag-hint">Arrastra el cuadro para desplazarte</p><div class="bracket-viewport" data-bracket-viewport tabindex="0" role="region" aria-label="Cuadro esquemático de ${stage==="main"?"Open A":"Open B"}">
     <div class="bracket-canvas" style="width:${width}px;height:${height}px"><svg class="bracket-connectors" width="${width}" height="${height-titleHeight}" aria-hidden="true">${paths.join("")}</svg>${columns}</div>
   </div>`;
+}
+
+function renderPrintPendingMatches(tournament,stage) {
+  const pending=tournament.matches.filter((match)=>
+    (match.stage===stage||(match.stage==="placement"&&match.placementFor===stage))&&
+    match.status==="pending"&&!match.bye&&match.player1Id&&match.player2Id);
+  return pending.length?renderMatchList(tournament,pending):'<p>No hay partidos pendientes de disputar.</p>';
+}
+
+function printTournament(tournament,stage,bracket) {
+  const label=stage==="group"?"Grupos":stage==="main"?"Open A":"Open B";
+  const output=document.createElement("div");
+  output.className="print-output";
+  output.innerHTML=`<h1>${escapeHtml(tournament.name)}</h1><h2>${escapeHtml(label)} · ${bracket?"Cuadro esquemático":"Partidos pendientes"}</h2>`;
+  if(bracket) {
+    const matches=tournament.matches.filter((match)=>match.stage===stage);
+    const firstRoundCount=matches.filter((match)=>match.round===1).length;
+    const totalRounds=Math.log2(firstRoundCount)+1;
+    output.insertAdjacentHTML("beforeend",renderBracketTree(tournament,stage,matches,totalRounds));
+    const viewport=output.querySelector(".bracket-viewport");
+    const canvas=viewport.querySelector(".bracket-canvas");
+    const width=parseFloat(canvas.style.width),height=parseFloat(canvas.style.height);
+    const scale=Math.min(1,Math.max(0.8,Math.min(980/width,600/height)));
+    const scaledWidth=width*scale,scaledHeight=height*scale;
+    const offsets=(size,limit,overlap)=>{
+      const positions=[0];
+      while(positions[positions.length-1]+limit<size) {
+        positions.push(Math.min(positions[positions.length-1]+limit-overlap,size-limit));
+      }
+      return positions;
+    };
+    const xOffsets=offsets(scaledWidth,980,248*scale);
+    const yOffsets=offsets(scaledHeight,600,104*scale);
+    viewport.remove();
+    output.querySelector(".bracket-drag-hint").remove();
+    const pageCount=xOffsets.length*yOffsets.length;
+    let pageNumber=0;
+    for(const y of yOffsets)for(const x of xOffsets) {
+      pageNumber++;
+      const sheet=document.createElement("section");
+      sheet.className="print-bracket-page";
+      if(pageCount>1)sheet.innerHTML=`<p>Hoja ${pageNumber} de ${pageCount}</p>`;
+      const tile=document.createElement("div");
+      tile.className="print-bracket-tile";
+      tile.style.width=`${Math.min(980,scaledWidth-x)}px`;
+      tile.style.height=`${Math.min(600,scaledHeight-y)}px`;
+      const copy=canvas.cloneNode(true);
+      copy.style.transform=`translate(${-x}px,${-y}px) scale(${scale})`;
+      tile.append(copy);
+      sheet.append(tile);
+      output.append(sheet);
+    }
+  } else {
+    output.insertAdjacentHTML("beforeend",renderPrintPendingMatches(tournament,stage));
+  }
+  document.body.append(output);
+  window.addEventListener("afterprint",()=>output.remove(),{once:true});
+  window.print();
 }
 
 function enableBracketDrag(viewport) {
@@ -1136,6 +1205,10 @@ function renderTournament() {
     state.bracketViews[state.tab]=button.dataset.bracketView;
     renderTournament();
   }));
+  document.querySelectorAll("[data-print-pending]").forEach((button)=>button.addEventListener("click",()=>
+    printTournament(tournament,button.dataset.printPending,false)));
+  document.querySelectorAll("[data-print-bracket]").forEach((button)=>button.addEventListener("click",()=>
+    printTournament(tournament,button.dataset.printBracket,true)));
   const bracketViewport=document.querySelector("[data-bracket-viewport]");
   if(bracketViewport)enableBracketDrag(bracketViewport);
   document.querySelectorAll("[data-result]").forEach((button)=>button.addEventListener("click",()=>{state.editingMatch=state.editingMatch===button.dataset.result?null:button.dataset.result;renderTournament();}));

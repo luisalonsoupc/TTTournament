@@ -10,3 +10,23 @@
 @media(max-width:600px){.bracket-view-controls .button{flex:1;padding:10px 9px;font-size:12px}.bracket-viewport{height:65vh;min-height:320px}}
 .bracket-controls{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 16px;margin:14px 0;background:#fff;border:1px solid var(--line);border-radius:13px}.bracket-controls p{margin:0;color:var(--muted);font-size:13px}.bracket-controls .button{white-space:nowrap}
 @media(max-width:600px){.bracket-controls{align-items:stretch;flex-direction:column}.bracket-controls .button{width:100%}}
+.score-rows{display:grid;gap:2px}.score-row{display:grid;grid-template-columns:minmax(0,1fr) repeat(var(--set-count),2em);align-items:center;gap:4px;min-height:20px;font-size:14px}.score-player{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}.score-player.winner{color:#2c702f}.score-point{text-align:center;font-variant-numeric:tabular-nums;font-weight:700}.bracket-node .score-row{font-size:13px}.bracket-node .score-point{font-size:12px}
+.print-controls{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 16px}.print-controls .button{font-size:12px;padding:10px 12px}.print-output{display:none}
+@page{size:A4 landscape;margin:10mm}
+@media print{
+  body>*:not(.print-output){display:none!important}
+  body{min-height:0;background:#fff;color:#000}
+  .print-output{display:block;font-family:Arial,sans-serif}
+  .print-output h1{font-size:18px;margin:0 0 4px}
+  .print-output h2{font-size:14px;margin:0 0 12px}
+  .print-output .match-card{break-inside:avoid;page-break-inside:avoid;margin:6px 0;padding:8px 12px;border:1px solid #888;border-radius:0}
+  .print-output .match-top{margin-bottom:5px}
+  .print-output .match-result{margin-top:5px;padding-top:5px}
+  .print-output .match-result button,.print-output .score-form,.print-output .bracket-drag-hint{display:none}
+  .print-output .print-bracket-page:not(:first-of-type){break-before:page;page-break-before:always}
+  .print-output .print-bracket-page p{font-size:11px;margin:0 0 4px}
+  .print-output .print-bracket-tile{overflow:hidden;position:relative}
+  .print-output .bracket-canvas{transform-origin:top left}
+  .print-output .bracket-node{box-shadow:none;border-color:#777}
+  .print-output .bracket-connectors path{stroke:#555}
+}
