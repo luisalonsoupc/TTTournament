@@ -1,0 +1,13 @@
+{
+  "name": "tt-minitorneo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gestor web de minitorneos de tenis de mesa",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

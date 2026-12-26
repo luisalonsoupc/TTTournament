@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: tt-minitorneo
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+    disk:
+      name: tournament-data
+      mountPath: /var/data
+      sizeGB: 1
