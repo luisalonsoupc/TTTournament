@@ -4,7 +4,7 @@ Aplicación web adaptable a móviles para organizar grupos, eliminatorias, árbi
 
 En torneos con grupos se configura el número total de clasificados a Open A; las plazas se asignan por posición y las plazas parciales entre grupos se comparan por promedio de sets ganados por partido. Si se activa Open B, participan allí todos los demás jugadores. Al activar una sola mesa, los partidos de grupos se alternan por grupo en rotación, sin agruparlos por completo.
 
-Al generar los Opens, los jugadores del mismo grupo se separan en la primera eliminatoria y se distribuyen para retrasar al máximo sus posibles cruces posteriores. Si la cantidad de clasificados por grupo hace imposible evitar un cruce en la primera eliminatoria, la aplicación explica el problema y no genera un sorteo que incumpla la regla.
+Al generar los Opens, los jugadores del mismo grupo se separan en la primera eliminatoria y se distribuyen para retrasar al máximo sus posibles cruces posteriores. Si el primer acomodo no sirve, se repite el sorteo; cuando el reparto hace matemáticamente imposible evitar algún cruce, se genera igualmente el mejor cuadro posible y se muestra una advertencia.
 
 Al crear el torneo se puede activar la disputa de puestos. Al finalizar cada Open, los jugadores eliminados en la misma ronda juegan una liguilla para ordenar sus puestos; al completar todos los partidos se muestra la clasificación final. Open A y Open B se clasifican por separado y el orden general coloca primero Open A.
 

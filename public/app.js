@@ -285,17 +285,17 @@ function groupAwareBracketSlots(tournament, entries, stage) {
     for (const playerId of group.playerIds) sourceGroups.set(playerId, group);
   }
   const groups = new Map();
+  let completeGroupData=true;
   entries.forEach((entry, index) => {
     const group = sourceGroups.get(entry.playerId);
-    if (!group) throw new Error(`No se puede sortear ${stage}: falta el grupo de origen de un jugador.`);
+    if (!group) {
+      completeGroupData=false;
+      return;
+    }
     if (!groups.has(group.id)) groups.set(group.id, { group, entries: [] });
     groups.get(group.id).entries.push({ ...entry, originalIndex: index });
   });
-  for (const { group, entries: groupEntries } of groups.values()) {
-    if (groupEntries.length > size / 2) {
-      throw new Error(`No se puede sortear ${stage} sin un cruce de grupo en primera ronda: ${groupEntries.length} clasificados de ${group.name} superan las ${size / 2} posiciones disponibles. Reduce las plazas o cambia la distribución de grupos.`);
-    }
-  }
+  const groupCountsFeasible=completeGroupData&&[...groups.values()].every(({entries:groupEntries})=>groupEntries.length<=size/2);
   const compareSeed = (one, two) => {
     const seedOne = playerById(tournament, one.playerId).seed || Infinity;
     const seedTwo = playerById(tournament, two.playerId).seed || Infinity;
@@ -306,7 +306,7 @@ function groupAwareBracketSlots(tournament, entries, stage) {
     [entry.playerId,seedOrder[index]-1]));
   function distribute(items, capacity, start) {
     if (capacity === 1) {
-      if (items.length > 1) throw new Error(`No se puede sortear ${stage} sin cruces de grupo en primera ronda.`);
+      if (items.length > 1) return null;
       return [items[0]?.playerId || null];
     }
     const left=[];
@@ -339,18 +339,45 @@ function groupAwareBracketSlots(tournament, entries, stage) {
           return {...candidate,score:matchesPreference*100-Math.abs(
             left.length+candidate.left.length-right.length-candidate.right.length)};
         }).sort((one,two)=>two.score-one.score);
-      if(!candidates.length)throw new Error(`No se puede sortear ${stage} sin cruces de grupo en primera ronda.`);
+      if(!candidates.length)return null;
       left.push(...candidates[0].left);
       right.push(...candidates[0].right);
     }
     const half = capacity / 2;
-    if (left.length > half || right.length > half) {
-      throw new Error(`No se puede sortear ${stage} sin cruces de grupo en primera ronda.`);
-    }
-    return [...distribute(left, half, start), ...distribute(right, half, start+half)];
+    if (left.length > half || right.length > half) return null;
+    const leftSlots=distribute(left,half,start);
+    const rightSlots=distribute(right,half,start+half);
+    return leftSlots&&rightSlots?[...leftSlots,...rightSlots]:null;
   }
-  const slots=distribute([...entries].sort(compareSeed),size,0);
   const groupOf=(playerId)=>sourceGroups.get(playerId)?.id;
+  const groupConflictCount=(slots)=>Array.from({length:size/2},(_,index)=>{
+    const one=slots[index*2],two=slots[index*2+1];
+    return one&&two&&groupOf(one)&&groupOf(one)===groupOf(two)?1:0;
+  }).reduce((sum,value)=>sum+value,0);
+  const slotsForOrder=(ordered)=>{
+    const result=Array(size).fill(null);
+    ordered.forEach((entry,index)=>{result[seedOrder[index]-1]=entry.playerId;});
+    return result;
+  };
+  let slots=groupCountsFeasible?distribute([...entries].sort(compareSeed),size,0):null;
+  if(!slots||groupConflictCount(slots)>0) {
+    let best=slots||slotsForOrder([...entries].sort(compareSeed));
+    let bestConflictCount=groupConflictCount(best);
+    const attempts=groupCountsFeasible?512:64;
+    for(let attempt=0;attempt<attempts&&bestConflictCount>0;attempt++) {
+      const candidate=slotsForOrder(shuffle(entries));
+      const conflicts=groupConflictCount(candidate);
+      if(conflicts<bestConflictCount) {
+        best=candidate;
+        bestConflictCount=conflicts;
+      }
+      if(conflicts===0) {
+        best=candidate;
+        break;
+      }
+    }
+    slots=best;
+  }
   const adjacentSeeds=(one,two)=>{
     if(!one||!two)return false;
     const seedOne=playerById(tournament,one).seed,seedTwo=playerById(tournament,two).seed;
@@ -510,12 +537,27 @@ function addKnockoutFromGroups(tournament) {
   const mainMatches = mainEntries.length > 1 ? makeRoundMatches(mainEntries, "main", 1, [], mainSlots) : [];
   const consolationMatches = consolationSlots
     ? makeRoundMatches(consolationEntries, "consolation", 1, [], consolationSlots) : [];
+  const drawWarnings=[];
+  for(const [stage,matches] of [["main",mainMatches],["consolation",consolationMatches]]) {
+    const conflictingGroups=new Set(matches.filter((match)=>match.player1Id&&match.player2Id)
+      .map((match)=>{
+        const one=tournament.groups.find((group)=>group.playerIds.includes(match.player1Id));
+        const two=tournament.groups.find((group)=>group.playerIds.includes(match.player2Id));
+        return one&&two&&one.id===two.id?one.name:null;
+      }).filter(Boolean));
+    if(conflictingGroups.size) {
+      const label=stage==="main"?"Open A":"Open B";
+      drawWarnings.push(`${label}: no fue posible evitar un cruce en primera eliminatoria entre jugadores de ${[...conflictingGroups].join(", ")}; el cuadro se generó igualmente.`);
+    }
+  }
   if (mainEntries.length === 1) tournament.winnerId=mainEntries[0].playerId;
   tournament.matches.push(...mainMatches, ...consolationMatches);
+  tournament.drawWarnings=drawWarnings;
   tournament.consolationGenerated=true;
   tournament.mainGenerated = true;
   generatePlacementMatches(tournament, "main");
   if(tournament.settings.consolation)generatePlacementMatches(tournament, "consolation");
+  return drawWarnings;
 }
 
 function generatePlacementMatches(tournament, stage) {
@@ -885,7 +927,8 @@ function renderGroups(tournament) {
     ?`<div class="bracket-controls"><p>Todos los partidos de grupo tienen resultado. Puedes generar los cuadros ahora.</p><button class="button button-lime" id="generateBrackets">Generar cuadros</button></div>`
     :tournament.mainGenerated&&!knockoutResults
       ?`<div class="bracket-controls"><button class="button button-outline" id="undoBrackets">Deshacer cuadros y editar grupos</button></div>`:"";
-  return `<div>${tournament.groups.map((group)=>{
+  const drawWarnings=renderDrawWarnings(tournament);
+  return `<div>${drawWarnings}${tournament.groups.map((group)=>{
     const rows=standings(tournament,group);
     return `<section class="group-card"><h3>${escapeHtml(group.name)}</h3><div class="table-scroll"><table><thead><tr><th>#</th><th>Jugador</th><th>J</th><th>G</th><th>P</th><th>Pts</th><th>Sets</th><th>Puntos</th></tr></thead><tbody>${rows.map((row,index)=>`<tr><td class="rank">${index+1}</td><td>${escapeHtml(playerName(tournament,row.playerId))}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.losses}</td><td><strong>${row.points}</strong></td><td>${row.setsFor-row.setsAgainst}</td><td>${row.pointsFor-row.pointsAgainst}</td></tr>`).join("")}</tbody></table></div></section>`;
   }).join("")}<p class="standings-note">Desempates: enfrentamientos directos entre empatados, diferencia de sets y diferencia de puntos.</p>
@@ -902,8 +945,9 @@ function eliminationRoundLabel(round,totalRounds) {
 function renderKnockout(tournament,stage) {
   const matches=tournament.matches.filter((match)=>match.stage===stage);
   const champion=stage==="main"&&tournament.winnerId?`<div class="winner-banner">🏆 Ganador del torneo: ${escapeHtml(playerName(tournament,tournament.winnerId))}</div>`:"";
+  const drawWarnings=renderDrawWarnings(tournament,stage);
   const placementContent=renderPlacementMatches(tournament,stage);
-  if(!matches.length) return `${champion}${champion?placementContent:`<div class="empty">${stage==="main"?"Open A se generará cuando estén completos todos los grupos.":"Open B aún no está disponible."}</div>`}`;
+  if(!matches.length) return `${drawWarnings}${champion}${champion?placementContent:`<div class="empty">${stage==="main"?"Open A se generará cuando estén completos todos los grupos.":"Open B aún no está disponible."}</div>`}`;
   const rounds=[...new Set(matches.map((match)=>match.round))].sort((a,b)=>a-b);
   const firstRoundCount=matches.filter((match)=>match.round===1).length;
   const totalRounds=firstRoundCount?Math.log2(firstRoundCount)+1:rounds.length;
@@ -915,7 +959,13 @@ function renderKnockout(tournament,stage) {
     const label=eliminationRoundLabel(round,totalRounds);
     return `<h3 class="round-title">${label}</h3>${renderMatchList(tournament,matchesInRound)}`;
   }).join("");
-  return `${champion}<div class="bracket-summary"><h2>${stage==="main"?"Open A":"Open B"}</h2><span>${entrantCount} jugadores</span></div>${controls}${content}${placementContent}`;
+  return `${drawWarnings}${champion}<div class="bracket-summary"><h2>${stage==="main"?"Open A":"Open B"}</h2><span>${entrantCount} jugadores</span></div>${controls}${content}${placementContent}`;
+}
+
+function renderDrawWarnings(tournament,stage=null) {
+  const label=stage==="main"?"Open A":stage==="consolation"?"Open B":null;
+  const warnings=(tournament.drawWarnings||[]).filter((warning)=>!label||warning.startsWith(`${label}:`));
+  return warnings.length?`<div class="bracket-warning" role="status">${warnings.map(escapeHtml).join("<br>")}</div>`:"";
 }
 
 function renderPlacementMatches(tournament,stage) {

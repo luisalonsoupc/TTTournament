@@ -15,7 +15,7 @@ const context = {
   Math, Set, Map, Date,
 };
 vm.createContext(context);
-vm.runInContext(`${functions}; this.createTournament=createTournament; this.standings=standings; this.selectMainQualifiers=selectMainQualifiers; this.setWinner=setWinner; this.addKnockoutFromGroups=addKnockoutFromGroups; this.advanceBracket=advanceBracket; this.maybeCreateNoGroupsConsolation=maybeCreateNoGroupsConsolation; this.canEditMatchResult=canEditMatchResult; this.updateTournamentStatus=updateTournamentStatus; this.makeRoundMatches=makeRoundMatches;`, context);
+vm.runInContext(`${functions}; this.createTournament=createTournament; this.standings=standings; this.selectMainQualifiers=selectMainQualifiers; this.setWinner=setWinner; this.addKnockoutFromGroups=addKnockoutFromGroups; this.advanceBracket=advanceBracket; this.maybeCreateNoGroupsConsolation=maybeCreateNoGroupsConsolation; this.canEditMatchResult=canEditMatchResult; this.updateTournamentStatus=updateTournamentStatus; this.makeRoundMatches=makeRoundMatches; this.groupAwareBracketSlots=groupAwareBracketSlots;`, context);
 const groupScheduler = source.slice(source.indexOf("function orderedGroupMatches"), source.indexOf("function orderedMatches"));
 vm.runInContext(`${groupScheduler}; this.orderedGroupMatches=orderedGroupMatches;`, context);
 const roundLabels = source.slice(source.indexOf("function eliminationRoundLabel"), source.indexOf("function renderKnockout"));
@@ -192,7 +192,25 @@ test("evita enfrentamientos de primera ronda entre jugadores del mismo grupo en 
   }
 });
 
-test("rechaza un cuadro cuyo reparto hace imposible evitar cruces de grupo iniciales", () => {
+test("encuentra sorteo Open B viable con dos jugadores de un grupo y uno de cada otro", () => {
+  const players = Array.from({ length: 4 }, (_, index) => ({ id: `p${index}`, name: `Jugador ${index}`, seed: index + 7 }));
+  const tournament = { players, groups: [
+    { id: "A", name: "Grupo A", playerIds: ["p0", "p3"] },
+    { id: "B", name: "Grupo B", playerIds: ["p1"] },
+    { id: "C", name: "Grupo C", playerIds: ["p2"] },
+  ] };
+  const entries = ["p0", "p1", "p2", "p3"].map((playerId) => ({ playerId }));
+  const slots = context.groupAwareBracketSlots(tournament, entries, "Open B");
+  for (let index = 0; index < slots.length; index += 2) {
+    if (slots[index] && slots[index + 1]) {
+      const firstGroup = tournament.groups.find((group) => group.playerIds.includes(slots[index]));
+      const secondGroup = tournament.groups.find((group) => group.playerIds.includes(slots[index + 1]));
+      assert.notEqual(firstGroup.id, secondGroup.id);
+    }
+  }
+});
+
+test("genera el cuadro e informa cuando es imposible evitar cruces de grupo iniciales", () => {
   const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
     id: `p${index + 1}`, name: `Jugador ${index + 1}`,
   })), settings: {
@@ -206,9 +224,10 @@ test("rechaza un cuadro cuyo reparto hace imposible evitar cruces de grupo inici
     match.winnerId = match.player1Id;
     match.loserId = match.player2Id;
   }
-  assert.throws(() => context.addKnockoutFromGroups(tournament), /No se puede sortear Open A/);
-  assert.equal(tournament.matches.some((match) => match.stage === "main"), false);
-  assert.equal(tournament.mainGenerated, undefined);
+  context.addKnockoutFromGroups(tournament);
+  assert.equal(tournament.matches.some((match) => match.stage === "main"), true);
+  assert.equal(tournament.mainGenerated, true);
+  assert.match(tournament.drawWarnings[0], /Open A: no fue posible evitar un cruce/);
 });
 
 test("el esquema muestra todas las rondas futuras, vacías y conectadas", () => {
