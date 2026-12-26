@@ -14,7 +14,7 @@ Los resultados de grupo pueden editarse mientras no haya resultados de eliminato
 
 Open A y Open B incluyen vista de lista y vista esquemática de árbol. El esquema muestra también todos los partidos futuros, con conexiones entre cada partido y el siguiente; los nombres que todavía no se conocen quedan en blanco. Se puede desplazar arrastrándolo con el ratón o con el dedo. Al guardar una copia, los navegadores compatibles abren un selector para elegir nombre y carpeta; en los demás se usa la descarga normal del navegador.
 
-En cada fase se pueden imprimir los partidos pendientes o todos los partidos con sus resultados; la impresión completa de grupos incluye las clasificaciones actuales. En cada Open también se puede imprimir el cuadro esquemático con los resultados actuales. Los puntos de cada set aparecen alineados a la derecha de cada jugador. Los cuadros grandes se reparten en hojas horizontales solapadas para conservar las conexiones y la legibilidad.
+En cada fase se pueden imprimir los partidos pendientes o todos los partidos con sus resultados; la impresión completa de grupos muestra la clasificación y los partidos de cada grupo juntos, sin reflejar el orden de juego. En cada Open también se puede imprimir el cuadro esquemático con los resultados actuales. Los puntos de cada set aparecen alineados a la derecha de cada jugador. Los cuadros grandes se reparten en hojas horizontales solapadas para conservar las conexiones y la legibilidad.
 
 ## Ejecutar localmente
 

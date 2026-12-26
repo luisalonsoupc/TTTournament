@@ -909,10 +909,10 @@ function matchCard(tournament, match, scheduleIndex, editable) {
     ${state.editingMatch===match.id?scoreForm(tournament,match):""}</article>`;
 }
 
-function renderMatchList(tournament,matches) {
+function renderMatchList(tournament,matches,showScheduleNumbers=true) {
   let scheduleNumber=0;
   return orderedMatches(tournament,matches).map((match)=>{
-    const number=tournament.settings.singleTable&&match.player1Id&&match.player2Id?++scheduleNumber:null;
+    const number=showScheduleNumbers&&tournament.settings.singleTable&&match.player1Id&&match.player2Id?++scheduleNumber:null;
     return matchCard(tournament,match,number,canEditMatchResult(tournament,match));
   }).join("");
 }
@@ -926,11 +926,15 @@ function scoreForm(tournament,match) {
   }).join("")}<div class="form-actions"><button type="button" class="button button-quiet" data-cancel-result>Cancelar</button><button class="button button-lime">${match.status==="completed"?"Guardar cambios":"Guardar resultado"}</button></div></form>`;
 }
 
+const standingsNote=`<p class="standings-note">Desempates: enfrentamientos directos entre empatados, diferencia de sets y diferencia de puntos.</p>`;
+
+function renderGroupStanding(tournament,group) {
+  const rows=standings(tournament,group);
+  return `<section class="group-card"><h3>${escapeHtml(group.name)}</h3><div class="table-scroll"><table><thead><tr><th>#</th><th>Jugador</th><th>J</th><th>G</th><th>P</th><th>Pts</th><th>Sets</th><th>Puntos</th></tr></thead><tbody>${rows.map((row,index)=>`<tr><td class="rank">${index+1}</td><td>${escapeHtml(playerName(tournament,row.playerId))}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.losses}</td><td><strong>${row.points}</strong></td><td>${row.setsFor-row.setsAgainst}</td><td>${row.pointsFor-row.pointsAgainst}</td></tr>`).join("")}</tbody></table></div></section>`;
+}
+
 function renderGroupStandings(tournament) {
-  return tournament.groups.map((group)=>{
-    const rows=standings(tournament,group);
-    return `<section class="group-card"><h3>${escapeHtml(group.name)}</h3><div class="table-scroll"><table><thead><tr><th>#</th><th>Jugador</th><th>J</th><th>G</th><th>P</th><th>Pts</th><th>Sets</th><th>Puntos</th></tr></thead><tbody>${rows.map((row,index)=>`<tr><td class="rank">${index+1}</td><td>${escapeHtml(playerName(tournament,row.playerId))}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.losses}</td><td><strong>${row.points}</strong></td><td>${row.setsFor-row.setsAgainst}</td><td>${row.pointsFor-row.pointsAgainst}</td></tr>`).join("")}</tbody></table></div></section>`;
-  }).join("")+`<p class="standings-note">Desempates: enfrentamientos directos entre empatados, diferencia de sets y diferencia de puntos.</p>`;
+  return tournament.groups.map((group)=>renderGroupStanding(tournament,group)).join("")+standingsNote;
 }
 
 function renderGroups(tournament) {
@@ -1104,9 +1108,14 @@ function renderPrintMatches(tournament,stage,all=false) {
   const matches=tournament.matches.filter((match)=>
     (match.stage===stage||(match.stage==="placement"&&match.placementFor===stage))&&
     (all||(match.status==="pending"&&!match.bye&&match.player1Id&&match.player2Id)));
-  const standingsContent=all&&stage==="group"?`<h2>Clasificaciones de grupos</h2>${renderGroupStandings(tournament)}<h2>Todos los partidos</h2>`:"";
+  if(all&&stage==="group") {
+    return `<h2>Clasificaciones de grupos</h2>${tournament.groups.map((group)=>{
+      const groupMatches=matches.filter((match)=>match.groupId===group.id);
+      return `${renderGroupStanding(tournament,group)}<h3>Partidos de ${escapeHtml(group.name)}</h3>${groupMatches.length?renderMatchList(tournament,groupMatches,false):"<p>No hay partidos en este grupo.</p>"}`;
+    }).join("")}${standingsNote}`;
+  }
   const empty=all?"No hay partidos en esta fase.":"No hay partidos pendientes de disputar.";
-  return standingsContent+(matches.length?renderMatchList(tournament,matches):`<p>${empty}</p>`);
+  return matches.length?renderMatchList(tournament,matches):`<p>${empty}</p>`;
 }
 
 function printTournament(tournament,stage,mode) {

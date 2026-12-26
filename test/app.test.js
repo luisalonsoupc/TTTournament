@@ -364,6 +364,34 @@ test("la lista para imprimir grupos excluye los partidos ya jugados", () => {
   assert.match(all, />5<\/span>/);
 });
 
+test("la impresión completa agrupa cada clasificación con sus partidos, incluso en una mesa", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 7 }, (_, index) => ({
+    id: `p${index + 1}`, name: `Jugador ${index + 1}`,
+  })), settings: {
+    bestOf: 1, mode: "groups", groupCount: 3, groupMethod: "manual", mainQualifiers: 3, singleTable: true,
+  }, manualGroups: { p1: "0", p2: "0", p3: "0", p4: "1", p5: "1", p6: "1", p7: "2" } });
+  const completed = tournament.matches[0];
+  completed.status = "completed";
+  completed.sets = [[11, 5]];
+  completed.winnerId = completed.player1Id;
+  completed.loserId = completed.player2Id;
+  const html = context.renderPrintMatches(tournament, "group", true);
+  const sections = html.split('<section class="group-card">').slice(1);
+  assert.equal(sections.length, 3);
+  tournament.groups.forEach((group, index) => {
+    const section = sections[index];
+    const groupMatches = tournament.matches.filter((match) => match.groupId === group.id);
+    assert.ok(section.startsWith(`<h3>${group.name}</h3>`));
+    assert.match(section, new RegExp(`<h3>Partidos de ${group.name}</h3>`));
+    assert.equal((section.match(/class="match-card"/g) || []).length, groupMatches.length);
+    for (const match of groupMatches) assert.ok(section.includes(`data-result="${match.id}"`));
+    if (!groupMatches.length) assert.match(section, /No hay partidos en este grupo/);
+  });
+  assert.doesNotMatch(html, /Partido \d+ ·/);
+  assert.match(sections[0], />11<\/span>/);
+  assert.match(sections[0], />5<\/span>/);
+});
+
 test("genera partidos por puestos y clasificación completa al terminar", () => {
   const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
     name: `Jugador ${index + 1}`, seed: index + 1,
