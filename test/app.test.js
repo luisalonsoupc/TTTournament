@@ -23,7 +23,7 @@ vm.runInContext(`${matchRendering}; this.matchCard=matchCard; this.renderMatchLi
 const roundLabels = source.slice(source.indexOf("function eliminationRoundLabel"), source.indexOf("function renderKnockout"));
 vm.runInContext(`${roundLabels}; this.eliminationRoundLabel=eliminationRoundLabel;`, context);
 const bracketTree = source.slice(source.indexOf("function renderBracketTree"), source.indexOf("function enableBracketDrag"));
-vm.runInContext(`${bracketTree}; this.renderBracketTree=renderBracketTree; this.renderPrintPendingMatches=renderPrintPendingMatches;`, context);
+vm.runInContext(`${bracketTree}; this.renderBracketTree=renderBracketTree; this.renderPrintMatches=renderPrintMatches;`, context);
 const classificationFunctions = source.slice(source.indexOf("function finalStageRanking"), source.indexOf("function renderBracketTree"));
 vm.runInContext(`${classificationFunctions}; this.finalStageRanking=finalStageRanking; this.renderFinalClassification=renderFinalClassification;`, context);
 
@@ -247,6 +247,30 @@ test("el esquema muestra todas las rondas futuras, vacías y conectadas", () => 
   assert.doesNotMatch(tree, /Por decidir/);
 });
 
+test("las conexiones llegan al centro de todos los recuadros compactos", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 16 }, (_, index) => ({
+    name: `Jugador ${index + 1}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: false } });
+  const tree = context.renderBracketTree(tournament, "main", tournament.matches, 4);
+  const columns = tree.split('<section class="bracket-round"').slice(1).map((column) =>
+    [...column.matchAll(/style="top:([\d.]+)px;height:([\d.]+)px;/g)]
+      .map((match) => ({ top: Number(match[1]), height: Number(match[2]) })));
+  const paths = [...tree.matchAll(/<path d="M [\d.]+ ([\d.]+) H [\d.]+ M [\d.]+ ([\d.]+) H [\d.]+ M [\d.]+ [\d.]+ V [\d.]+ M [\d.]+ ([\d.]+) H [\d.]+"/g)];
+  let pathIndex = 0;
+  for (let round = 1; round < columns.length; round++) {
+    for (let index = 0; index < columns[round].length; index++) {
+      const path = paths[pathIndex++];
+      assert.ok(path);
+      const center = (node) => node.top + node.height / 2 - 42;
+      assert.ok(columns[round][index].height <= 85);
+      assert.equal(Number(path[1]), center(columns[round - 1][index * 2]));
+      assert.equal(Number(path[2]), center(columns[round - 1][index * 2 + 1]));
+      assert.equal(Number(path[3]), center(columns[round][index]));
+    }
+  }
+  assert.equal(pathIndex, paths.length);
+});
+
 test("el esquema solo muestra ganadores confirmados junto a jugadores clasificados por BYE", () => {
   const players = ["Libre", "Pendiente A", "Pendiente B"].map((name, index) => ({ id: `p${index}`, name }));
   const tournament = { players };
@@ -301,14 +325,21 @@ test("la lista para imprimir incluye solo partidos pendientes de la fase y puest
   completed.winnerId = completed.player1Id;
   const placement = { ...pending, id: "placement", stage: "placement", placementFor: "main", placementStart: 3, placementEnd: 4 };
   tournament.matches.push(placement, { ...pending, id: "other-open", stage: "consolation" });
-  const html = context.renderPrintPendingMatches(tournament, "main");
+  const html = context.renderPrintMatches(tournament, "main");
   assert.match(html, new RegExp(`data-result="${pending.id}"`));
   assert.match(html, /data-result="placement"/);
   assert.doesNotMatch(html, new RegExp(`data-result="${completed.id}"`));
   assert.doesNotMatch(html, /data-result="other-open"/);
+  const all = context.renderPrintMatches(tournament, "main", true);
+  assert.equal((all.match(/class="match-card"/g) || []).length, 3);
+  assert.match(all, />11<\/span>/);
+  assert.match(all, />5<\/span>/);
+  assert.match(all, /data-result="placement"/);
+  assert.doesNotMatch(all, /data-result="other-open"/);
+  assert.doesNotMatch(all, /Clasificaciones de grupos/);
   pending.status = "completed";
   placement.status = "completed";
-  assert.match(context.renderPrintPendingMatches(tournament, "main"), /No hay partidos pendientes/);
+  assert.match(context.renderPrintMatches(tournament, "main"), /No hay partidos pendientes/);
 });
 
 test("la lista para imprimir grupos excluye los partidos ya jugados", () => {
@@ -319,9 +350,18 @@ test("la lista para imprimir grupos excluye los partidos ya jugados", () => {
   completed.status = "completed";
   completed.sets = [[11, 5]];
   completed.winnerId = completed.player1Id;
-  const html = context.renderPrintPendingMatches(tournament, "group");
+  completed.loserId = completed.player2Id;
+  const html = context.renderPrintMatches(tournament, "group");
   assert.match(html, new RegExp(`data-result="${pending.id}"`));
   assert.doesNotMatch(html, new RegExp(`data-result="${completed.id}"`));
+  const all = context.renderPrintMatches(tournament, "group", true);
+  const winner = tournament.players.find((player) => player.id === completed.winnerId).name;
+  assert.match(all, /Clasificaciones de grupos/);
+  assert.equal((all.match(/<table>/g) || []).length, 2);
+  assert.equal((all.match(/class="match-card"/g) || []).length, 2);
+  assert.ok(all.includes(`<td>${winner}</td><td>1</td><td>1</td><td>0</td><td><strong>2</strong></td>`));
+  assert.match(all, />11<\/span>/);
+  assert.match(all, />5<\/span>/);
 });
 
 test("genera partidos por puestos y clasificación completa al terminar", () => {

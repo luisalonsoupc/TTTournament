@@ -926,6 +926,13 @@ function scoreForm(tournament,match) {
   }).join("")}<div class="form-actions"><button type="button" class="button button-quiet" data-cancel-result>Cancelar</button><button class="button button-lime">${match.status==="completed"?"Guardar cambios":"Guardar resultado"}</button></div></form>`;
 }
 
+function renderGroupStandings(tournament) {
+  return tournament.groups.map((group)=>{
+    const rows=standings(tournament,group);
+    return `<section class="group-card"><h3>${escapeHtml(group.name)}</h3><div class="table-scroll"><table><thead><tr><th>#</th><th>Jugador</th><th>J</th><th>G</th><th>P</th><th>Pts</th><th>Sets</th><th>Puntos</th></tr></thead><tbody>${rows.map((row,index)=>`<tr><td class="rank">${index+1}</td><td>${escapeHtml(playerName(tournament,row.playerId))}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.losses}</td><td><strong>${row.points}</strong></td><td>${row.setsFor-row.setsAgainst}</td><td>${row.pointsFor-row.pointsAgainst}</td></tr>`).join("")}</tbody></table></div></section>`;
+  }).join("")+`<p class="standings-note">Desempates: enfrentamientos directos entre empatados, diferencia de sets y diferencia de puntos.</p>`;
+}
+
 function renderGroups(tournament) {
   const groupMatches=tournament.matches.filter((match)=>match.stage==="group");
   const groupsComplete=groupMatches.every((match)=>match.status==="completed");
@@ -936,13 +943,10 @@ function renderGroups(tournament) {
     :tournament.mainGenerated&&!knockoutResults
       ?`<div class="bracket-controls"><button class="button button-outline" id="undoBrackets">Deshacer cuadros y editar grupos</button></div>`:"";
   const drawWarnings=renderDrawWarnings(tournament);
-  return `<div>${drawWarnings}${tournament.groups.map((group)=>{
-    const rows=standings(tournament,group);
-    return `<section class="group-card"><h3>${escapeHtml(group.name)}</h3><div class="table-scroll"><table><thead><tr><th>#</th><th>Jugador</th><th>J</th><th>G</th><th>P</th><th>Pts</th><th>Sets</th><th>Puntos</th></tr></thead><tbody>${rows.map((row,index)=>`<tr><td class="rank">${index+1}</td><td>${escapeHtml(playerName(tournament,row.playerId))}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.losses}</td><td><strong>${row.points}</strong></td><td>${row.setsFor-row.setsAgainst}</td><td>${row.pointsFor-row.pointsAgainst}</td></tr>`).join("")}</tbody></table></div></section>`;
-  }).join("")}<p class="standings-note">Desempates: enfrentamientos directos entre empatados, diferencia de sets y diferencia de puntos.</p>
+  return `<div>${drawWarnings}${renderGroupStandings(tournament)}
     ${bracketControls}
     <div class="section-head"><h2>Partidos de grupo</h2><span class="status-filter">${tournament.matches.filter((match)=>match.stage==="group"&&match.status==="completed").length}/${tournament.matches.filter((match)=>match.stage==="group").length} completados</span></div>
-    <div class="print-controls"><button class="button button-outline" data-print-pending="group">Imprimir partidos pendientes</button></div>
+    <div class="print-controls"><button class="button button-outline" data-print-pending="group">Imprimir partidos pendientes</button><button class="button button-outline" data-print-all="group">Imprimir todos los partidos y clasificaciones</button></div>
     ${renderMatchList(tournament,tournament.matches.filter((match)=>match.stage==="group"))}</div>`;
 }
 
@@ -963,7 +967,7 @@ function renderKnockout(tournament,stage) {
   const entrantCount=new Set(matches.filter((match)=>match.round===1).flatMap((match)=>[match.player1Id,match.player2Id]).filter(Boolean)).size;
   const view=state.bracketViews[stage]||"list";
   const controls=`<div class="bracket-view-controls"><button class="button ${view==="list"?"button-lime":"button-outline"}" data-bracket-view="list">Lista</button><button class="button ${view==="tree"?"button-lime":"button-outline"}" data-bracket-view="tree">Cuadro esquemático</button></div>
-    <div class="print-controls"><button class="button button-outline" data-print-pending="${stage}">Imprimir partidos pendientes</button><button class="button button-outline" data-print-bracket="${stage}">Imprimir cuadro esquemático</button></div>`;
+    <div class="print-controls"><button class="button button-outline" data-print-pending="${stage}">Imprimir partidos pendientes</button><button class="button button-outline" data-print-all="${stage}">Imprimir todos los partidos</button><button class="button button-outline" data-print-bracket="${stage}">Imprimir cuadro esquemático</button></div>`;
   const content=view==="tree"?renderBracketTree(tournament,stage,matches,totalRounds):rounds.map((round)=>{
     const matchesInRound=matches.filter((match)=>match.round===round);
     const label=eliminationRoundLabel(round,totalRounds);
@@ -1027,8 +1031,8 @@ function renderFinalClassification(tournament) {
 function renderBracketTree(tournament,stage,matches,totalRounds) {
   const nodeWidth=248;
   const columnGap=76;
-  const nodeHeight=104;
-  const rowStep=154;
+  const nodeHeight=78;
+  const rowStep=128;
   const titleHeight=42;
   const columnStep=nodeWidth+columnGap;
   const firstRoundCount=matches.filter((match)=>match.round===1).length;
@@ -1084,7 +1088,7 @@ function renderBracketTree(tournament,stage,matches,totalRounds) {
       const result=match.bye?"BYE":match.status==="completed"?"Finalizado":"Pendiente";
       const umpire=match.umpireId?`Árbitro: ${escapeHtml(playerName(tournament,match.umpireId))}`:"";
       const position=titleHeight+top+index*rowStep*2**roundIndex;
-      return `<article class="bracket-node ${match.status==="completed"?"complete":""}" style="top:${position}px;margin-bottom:${gap}px">
+      return `<article class="bracket-node ${match.status==="completed"?"complete":""}" style="top:${position}px;height:${nodeHeight}px;margin-bottom:${gap}px">
         ${renderScoreRows(match,first,second)}
         <div class="bracket-node-footer"><span>${escapeHtml(result)}</span>${umpire?`<span>${umpire}</span>`:""}</div>
       </article>`;
@@ -1096,19 +1100,22 @@ function renderBracketTree(tournament,stage,matches,totalRounds) {
   </div>`;
 }
 
-function renderPrintPendingMatches(tournament,stage) {
-  const pending=tournament.matches.filter((match)=>
+function renderPrintMatches(tournament,stage,all=false) {
+  const matches=tournament.matches.filter((match)=>
     (match.stage===stage||(match.stage==="placement"&&match.placementFor===stage))&&
-    match.status==="pending"&&!match.bye&&match.player1Id&&match.player2Id);
-  return pending.length?renderMatchList(tournament,pending):'<p>No hay partidos pendientes de disputar.</p>';
+    (all||(match.status==="pending"&&!match.bye&&match.player1Id&&match.player2Id)));
+  const standingsContent=all&&stage==="group"?`<h2>Clasificaciones de grupos</h2>${renderGroupStandings(tournament)}<h2>Todos los partidos</h2>`:"";
+  const empty=all?"No hay partidos en esta fase.":"No hay partidos pendientes de disputar.";
+  return standingsContent+(matches.length?renderMatchList(tournament,matches):`<p>${empty}</p>`);
 }
 
-function printTournament(tournament,stage,bracket) {
+function printTournament(tournament,stage,mode) {
   const label=stage==="group"?"Grupos":stage==="main"?"Open A":"Open B";
   const output=document.createElement("div");
   output.className="print-output";
-  output.innerHTML=`<h1>${escapeHtml(tournament.name)}</h1><h2>${escapeHtml(label)} · ${bracket?"Cuadro esquemático":"Partidos pendientes"}</h2>`;
-  if(bracket) {
+  const title=mode==="bracket"?"Cuadro esquemático":mode==="all"?"Todos los partidos":"Partidos pendientes";
+  output.innerHTML=`<h1>${escapeHtml(tournament.name)}</h1><h2>${escapeHtml(label)} · ${title}</h2>`;
+  if(mode==="bracket") {
     const matches=tournament.matches.filter((match)=>match.stage===stage);
     const firstRoundCount=matches.filter((match)=>match.round===1).length;
     const totalRounds=Math.log2(firstRoundCount)+1;
@@ -1116,6 +1123,7 @@ function printTournament(tournament,stage,bracket) {
     const viewport=output.querySelector(".bracket-viewport");
     const canvas=viewport.querySelector(".bracket-canvas");
     const width=parseFloat(canvas.style.width),height=parseFloat(canvas.style.height);
+    const nodeHeight=parseFloat(canvas.querySelector(".bracket-node").style.height);
     const scale=Math.min(1,Math.max(0.8,Math.min(980/width,600/height)));
     const scaledWidth=width*scale,scaledHeight=height*scale;
     const offsets=(size,limit,overlap)=>{
@@ -1126,7 +1134,7 @@ function printTournament(tournament,stage,bracket) {
       return positions;
     };
     const xOffsets=offsets(scaledWidth,980,248*scale);
-    const yOffsets=offsets(scaledHeight,600,104*scale);
+    const yOffsets=offsets(scaledHeight,600,nodeHeight*scale);
     viewport.remove();
     output.querySelector(".bracket-drag-hint").remove();
     const pageCount=xOffsets.length*yOffsets.length;
@@ -1147,7 +1155,7 @@ function printTournament(tournament,stage,bracket) {
       output.append(sheet);
     }
   } else {
-    output.insertAdjacentHTML("beforeend",renderPrintPendingMatches(tournament,stage));
+    output.insertAdjacentHTML("beforeend",renderPrintMatches(tournament,stage,mode==="all"));
   }
   document.body.append(output);
   window.addEventListener("afterprint",()=>output.remove(),{once:true});
@@ -1206,9 +1214,11 @@ function renderTournament() {
     renderTournament();
   }));
   document.querySelectorAll("[data-print-pending]").forEach((button)=>button.addEventListener("click",()=>
-    printTournament(tournament,button.dataset.printPending,false)));
+    printTournament(tournament,button.dataset.printPending,"pending")));
+  document.querySelectorAll("[data-print-all]").forEach((button)=>button.addEventListener("click",()=>
+    printTournament(tournament,button.dataset.printAll,"all")));
   document.querySelectorAll("[data-print-bracket]").forEach((button)=>button.addEventListener("click",()=>
-    printTournament(tournament,button.dataset.printBracket,true)));
+    printTournament(tournament,button.dataset.printBracket,"bracket")));
   const bracketViewport=document.querySelector("[data-bracket-viewport]");
   if(bracketViewport)enableBracketDrag(bracketViewport);
   document.querySelectorAll("[data-result]").forEach((button)=>button.addEventListener("click",()=>{state.editingMatch=state.editingMatch===button.dataset.result?null:button.dataset.result;renderTournament();}));
