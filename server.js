@@ -6,7 +6,7 @@ const { randomUUID } = require("node:crypto");
 const PORT = Number(process.env.PORT || 3000);
 const DATA_FILE = path.join(process.env.DATA_DIR || path.join(__dirname, "data"), "tournaments.json");
 const PUBLIC_DIR = path.join(__dirname, "public");
-const MAX_BODY_BYTES = 1_000_000;
+const MAX_BODY_BYTES = 10_000_000;
 let writeQueue = Promise.resolve();
 
 async function readTournaments() {
@@ -69,7 +69,7 @@ async function readBody(request) {
 
 function validateTournament(input) {
   if (!input || typeof input.name !== "string" || !input.name.trim()) return "Indica el nombre del torneo.";
-  if (!Array.isArray(input.players) || input.players.length < 2) return "Añade al menos 2 jugadores.";
+  if (!Array.isArray(input.players) || input.players.length < 2 || input.players.length > 128) return "El torneo debe tener entre 2 y 128 jugadores.";
   if (input.players.some((player) => !player.name || !player.name.trim())) return "Todos los jugadores deben tener nombre.";
   if (!input.settings || ![1, 3, 5].includes(Number(input.settings.bestOf))) return "Formato de partido no válido.";
   if (!["groups", "knockout"].includes(input.settings.mode)) return "Formato de torneo no válido.";
@@ -77,12 +77,9 @@ function validateTournament(input) {
     const count = Number(input.settings.groupCount);
     if (!Number.isInteger(count) || count < 1 || count > input.players.length) return "Número de grupos no válido.";
     const main = Number(input.settings.mainQualifiers);
-    const consolation = input.settings.consolation ? Number(input.settings.consolationQualifiers || 0) : 0;
-    if (!Number.isInteger(main) || main < 1 || !Number.isInteger(consolation) || consolation < 0 ||
-      main + consolation > Math.ceil(input.players.length / count)) {
-      return "Revisa cuántos jugadores se clasifican desde cada grupo.";
+    if (!Number.isInteger(main) || main < 1 || main > input.players.length) {
+      return "Indica un total entre 1 y el número de jugadores para el cuadro principal.";
     }
-    if (input.settings.consolation && consolation < 1) return "Indica al menos un clasificado para consolación por grupo.";
   }
   return null;
 }
@@ -99,7 +96,7 @@ async function serveStatic(pathname, response) {
     const content = await fs.readFile(file);
     const extension = path.extname(file);
     const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml" };
-    response.writeHead(200, { "Content-Type": types[extension] || "application/octet-stream" });
+    response.writeHead(200, { "Content-Type": types[extension] || "application/octet-stream", "Cache-Control": "no-store" });
     response.end(content);
   } catch (error) {
     if (error.code === "ENOENT") {
@@ -132,7 +129,7 @@ const server = http.createServer(async (request, response) => {
         name: input.name.trim(),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-        status: "in_progress",
+        status: input.status === "completed" ? "completed" : "in_progress",
       };
       await updateTournaments((tournaments) => tournaments.push(tournament));
       return sendJson(response, 201, tournament);
