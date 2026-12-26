@@ -9,6 +9,9 @@ const functions = source.slice(source.indexOf("function playerById"), source.ind
 const context = {
   crypto: { randomUUID: () => `test-${Math.random()}` }, id: () => `test-${Math.random()}`,
   playerName: (tournament, playerId) => tournament.players.find((player) => player.id === playerId)?.name || "Por decidir",
+  escapeHtml: (value) => String(value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[character]),
   Math, Set, Map, Date,
 };
 vm.createContext(context);
@@ -17,6 +20,10 @@ const groupScheduler = source.slice(source.indexOf("function orderedGroupMatches
 vm.runInContext(`${groupScheduler}; this.orderedGroupMatches=orderedGroupMatches;`, context);
 const roundLabels = source.slice(source.indexOf("function eliminationRoundLabel"), source.indexOf("function renderKnockout"));
 vm.runInContext(`${roundLabels}; this.eliminationRoundLabel=eliminationRoundLabel;`, context);
+const bracketTree = source.slice(source.indexOf("function renderBracketTree"), source.indexOf("function enableBracketDrag"));
+vm.runInContext(`${bracketTree}; this.renderBracketTree=renderBracketTree;`, context);
+const classificationFunctions = source.slice(source.indexOf("function finalStageRanking"), source.indexOf("function renderBracketTree"));
+vm.runInContext(`${classificationFunctions}; this.finalStageRanking=finalStageRanking; this.renderFinalClassification=renderFinalClassification;`, context);
 
 test("distribuye seeds consecutivos en grupos diferentes", () => {
   const players = Array.from({ length: 8 }, (_, index) => ({ name: `Jugador ${index + 1}`, seed: index + 1 }));
@@ -97,6 +104,209 @@ test("genera cuadros principal y de consolación al acabar los grupos", () => {
   assert.equal(tournament.mainGenerated, true);
 });
 
+test("reparte exactamente 6 de 10 jugadores a Open A en 3 grupos y los otros 4 a Open B", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 10 }, (_, index) => ({
+    name: `Jugador ${index + 1}`, seed: index + 1,
+  })), settings: {
+    bestOf: 1, mode: "groups", groupCount: 3, groupMethod: "seed", mainQualifiers: 6,
+    consolation: true, placementMatches: true,
+  } });
+  assert.deepEqual(Array.from(tournament.groups, (group) => group.playerIds.length).sort(), [3, 3, 4]);
+  for (const match of tournament.matches) {
+    match.status = "completed";
+    match.sets = [[11, 5]];
+    match.winnerId = match.player1Id;
+    match.loserId = match.player2Id;
+  }
+  context.addKnockoutFromGroups(tournament);
+  const entrants = (stage) => new Set(tournament.matches
+    .filter((match) => match.stage === stage && match.round === 1)
+    .flatMap((match) => [match.player1Id, match.player2Id]).filter(Boolean));
+  const mainIds = entrants("main");
+  const consolationIds = entrants("consolation");
+  assert.equal(mainIds.size, 6);
+  assert.equal(consolationIds.size, 4);
+  const firstOpenRound=tournament.matches.filter((match)=>match.stage==="main"&&match.round===1);
+  assert.equal(firstOpenRound.length,4);
+  assert.equal(firstOpenRound.filter((match)=>match.bye).length,2);
+  assert.equal([...mainIds, ...consolationIds].length, 10);
+  assert.equal([...mainIds].some((playerId) => consolationIds.has(playerId)), false);
+  const groupOf = (playerId) => tournament.groups.find((group) => group.playerIds.includes(playerId)).id;
+  for (const stage of ["main", "consolation"]) {
+    for (const match of tournament.matches.filter((item) => item.stage === stage && item.round === 1)) {
+      if (match.player1Id && match.player2Id) assert.notEqual(groupOf(match.player1Id), groupOf(match.player2Id));
+    }
+    for (let round = 1; ; round++) {
+      const current = tournament.matches.filter((match) => match.stage === stage && match.round === round);
+      if (!current.length) break;
+      for (const match of current) {
+        if (match.status !== "pending") continue;
+        match.status = "completed";
+        match.sets = [[11, 5]];
+        match.winnerId = match.player1Id;
+        match.loserId = match.player2Id;
+      }
+      context.advanceBracket(tournament, stage, round);
+    }
+  }
+  const placementMatches = tournament.matches.filter((match) => match.stage === "placement");
+  assert.ok(placementMatches.length > 0);
+  for (const match of placementMatches) {
+    match.status = "completed";
+    match.sets = [[11, 5]];
+    match.winnerId = match.player1Id;
+    match.loserId = match.player2Id;
+  }
+  context.updateTournamentStatus(tournament);
+  assert.equal(tournament.status, "completed");
+  const classification = context.renderFinalClassification(tournament);
+  assert.match(classification, /Clasificación final/);
+  assert.equal((classification.match(/<li>/g) || []).length, 10);
+});
+
+test("evita enfrentamientos de primera ronda entre jugadores del mismo grupo en ambos Opens", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
+    id: `p${index + 1}`, name: `Jugador ${index + 1}`, seed: index + 1,
+  })), settings: {
+    bestOf: 1, mode: "groups", groupCount: 2, groupMethod: "manual", mainQualifiers: 4, consolation: true,
+  }, manualGroups: {
+    p1: "0", p2: "1", p3: "0", p4: "1", p5: "0", p6: "1", p7: "0", p8: "1",
+  } });
+  for (const match of tournament.matches) {
+    match.status = "completed";
+    match.sets = [[11, 5]];
+    match.winnerId = match.player1Id;
+    match.loserId = match.player2Id;
+  }
+  context.addKnockoutFromGroups(tournament);
+  const groupOf = (playerId) => tournament.groups.find((group) => group.playerIds.includes(playerId)).id;
+  for (const stage of ["main", "consolation"]) {
+    const opening = tournament.matches.filter((match) => match.stage === stage && match.round === 1);
+    for (const match of opening) {
+      if (match.player1Id && match.player2Id) assert.notEqual(groupOf(match.player1Id), groupOf(match.player2Id));
+    }
+    if(stage==="main") {
+      const topSeeds=tournament.players.filter((player)=>player.seed<=2).map((player)=>player.id);
+      assert.equal(opening.some((match)=>topSeeds.includes(match.player1Id)&&topSeeds.includes(match.player2Id)),false);
+    }
+  }
+});
+
+test("rechaza un cuadro cuyo reparto hace imposible evitar cruces de grupo iniciales", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
+    id: `p${index + 1}`, name: `Jugador ${index + 1}`,
+  })), settings: {
+    bestOf: 1, mode: "groups", groupCount: 2, groupMethod: "manual", mainQualifiers: 8, consolation: false,
+  }, manualGroups: {
+    p1: "0", p2: "0", p3: "0", p4: "0", p5: "0", p6: "1", p7: "1", p8: "1",
+  } });
+  for (const match of tournament.matches) {
+    match.status = "completed";
+    match.sets = [[11, 5]];
+    match.winnerId = match.player1Id;
+    match.loserId = match.player2Id;
+  }
+  assert.throws(() => context.addKnockoutFromGroups(tournament), /No se puede sortear Open A/);
+  assert.equal(tournament.matches.some((match) => match.stage === "main"), false);
+  assert.equal(tournament.mainGenerated, undefined);
+});
+
+test("el esquema muestra todas las rondas futuras, vacías y conectadas", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
+    name: `Jugador ${index + 1}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: false } });
+  const firstRound = tournament.matches.filter((match) => match.stage === "main" && match.round === 1);
+  firstRound[0].winnerId = firstRound[0].player1Id;
+  const tree = context.renderBracketTree(tournament, "main", firstRound, 3);
+  assert.equal((tree.match(/class="bracket-node(?: |")/g) || []).length, 7);
+  assert.equal((tree.match(/<path d=/g) || []).length, 3);
+  assert.ok((tree.match(/Jugador 1/g) || []).length >= 2);
+  assert.match(tree, /class="bracket-player "><\/div>/);
+  assert.doesNotMatch(tree, /Por decidir/);
+});
+
+test("genera partidos por puestos y clasificación completa al terminar", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
+    name: `Jugador ${index + 1}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: false, placementMatches: true } });
+  for (let round = 1; round <= 3; round++) {
+    const matches = tournament.matches.filter((match) => match.stage === "main" && match.round === round);
+    for (const match of matches) {
+      match.status = "completed";
+      match.sets = [[11, 5]];
+      match.winnerId = match.slot % 2 ? match.player1Id : match.player2Id;
+      match.loserId = match.winnerId === match.player1Id ? match.player2Id : match.player1Id;
+    }
+    context.advanceBracket(tournament, "main", round);
+  }
+  const ranges = Array.from(tournament.placementPools)
+    .filter((pool) => pool.stage === "main")
+    .sort((a, b) => a.firstPlace - b.firstPlace)
+    .map((pool) => [pool.firstPlace, pool.lastPlace]);
+  assert.deepEqual(ranges, [[1, 1], [2, 2], [3, 4], [5, 8]]);
+  const placementMatches = tournament.matches.filter((match) => match.stage === "placement");
+  assert.equal(placementMatches.length, 7);
+  context.updateTournamentStatus(tournament);
+  assert.equal(tournament.status, "in_progress");
+  for (const match of placementMatches) {
+    match.status = "completed";
+    match.sets = [[11, 5]];
+    match.winnerId = match.player1Id;
+    match.loserId = match.player2Id;
+  }
+  context.updateTournamentStatus(tournament);
+  assert.equal(tournament.status, "completed");
+  const finalOrder = context.finalStageRanking(tournament, "main");
+  assert.equal(finalOrder.length, 8);
+  assert.equal(new Set(finalOrder).size, 8);
+});
+
+test("usa la clasificación de Open B para ordenar puestos de eliminados de Open A", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
+    name: `Jugador ${index + 1}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: true, placementMatches: true } });
+  const opening = tournament.matches.filter((match) => match.stage === "main" && match.round === 1);
+  tournament.mainFirstLosers = [];
+  for (const match of opening) {
+    match.status = "completed";
+    match.sets = [[11, 5]];
+    match.winnerId = match.player1Id;
+    match.loserId = match.player2Id;
+    tournament.mainFirstLosers.push(match.loserId);
+  }
+  tournament.mainPlayedPlayerIds = tournament.players.map((player) => player.id);
+  context.maybeCreateNoGroupsConsolation(tournament);
+  const finishBracket = (stage) => {
+    for (let round = 1; ; round++) {
+      const current = tournament.matches.filter((match) => match.stage === stage && match.round === round);
+      if (!current.length) break;
+      for (const match of current) {
+        if (match.status !== "pending") continue;
+        match.status = "completed";
+        match.sets = [[11, 5]];
+        match.winnerId = match.player1Id;
+        match.loserId = match.player2Id;
+      }
+      context.advanceBracket(tournament, stage, round);
+    }
+  };
+  finishBracket("main");
+  finishBracket("consolation");
+  assert.equal(tournament.placementPools.some((pool) => pool.stage === "main" && pool.firstPlace === 5), false);
+  for (const match of tournament.matches.filter((item) => item.stage === "placement")) {
+    match.status = "completed";
+    match.sets = [[11, 5]];
+    match.winnerId = match.player1Id;
+    match.loserId = match.player2Id;
+  }
+  context.updateTournamentStatus(tournament);
+  const finalOrder = context.finalStageRanking(tournament, "main");
+  assert.equal(finalOrder.length, 8);
+  assert.equal(new Set(finalOrder).size, 8);
+  assert.equal(finalOrder.slice(4).every((playerId) => tournament.mainFirstLosers.includes(playerId)), true);
+  assert.equal((context.renderFinalClassification(tournament).match(/<li>/g) || []).length, 8);
+});
+
 test("declara ganador si solo pasa un jugador al cuadro principal", () => {
   const tournament = context.createTournament({ name: "Prueba", players: [
     { name: "A" }, { name: "B" }, { name: "C" }, { name: "D" },
@@ -148,13 +358,15 @@ test("avanza ganadores al siguiente cuadro y registra al campeón", () => {
   for (const match of firstRound) {
     match.status = "completed";
     match.sets = [[11, 5]];
-    match.winnerId = match.player1Id;
-    match.loserId = match.player2Id;
+    match.winnerId = match.slot === 1 ? match.player2Id : match.player1Id;
+    match.loserId = match.slot === 1 ? match.player1Id : match.player2Id;
     firstRoundLosers.push(match.loserId);
   }
   context.advanceBracket(tournament, "main", 1);
   const final = tournament.matches.find((match) => match.stage === "main" && match.round === 2);
   assert.ok(final);
+  assert.equal(final.player1Id, firstRound[0].winnerId);
+  assert.equal(final.player2Id, firstRound[1].winnerId);
   assert.ok(firstRoundLosers.includes(final.umpireId));
   final.status = "completed";
   final.sets = [[11, 8]];

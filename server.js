@@ -78,7 +78,7 @@ function validateTournament(input) {
     if (!Number.isInteger(count) || count < 1 || count > input.players.length) return "Número de grupos no válido.";
     const main = Number(input.settings.mainQualifiers);
     if (!Number.isInteger(main) || main < 1 || main > input.players.length) {
-      return "Indica un total entre 1 y el número de jugadores para el cuadro principal.";
+      return "Indica un total entre 1 y el número de jugadores para Open A.";
     }
   }
   return null;
