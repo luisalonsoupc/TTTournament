@@ -15,7 +15,7 @@ const context = {
   Math, Set, Map, Date, state: { editingMatch: null },
 };
 vm.createContext(context);
-vm.runInContext(`${functions}; this.createTournament=createTournament; this.standings=standings; this.selectMainQualifiers=selectMainQualifiers; this.setWinner=setWinner; this.addKnockoutFromGroups=addKnockoutFromGroups; this.advanceBracket=advanceBracket; this.maybeCreateNoGroupsConsolation=maybeCreateNoGroupsConsolation; this.canEditMatchResult=canEditMatchResult; this.updateTournamentStatus=updateTournamentStatus; this.makeRoundMatches=makeRoundMatches; this.groupAwareBracketSlots=groupAwareBracketSlots; this.canEditBracketPlayers=canEditBracketPlayers; this.swapBracketPlayers=swapBracketPlayers; this.deleteMatchResult=deleteMatchResult; this.planResultDeletion=planResultDeletion; this.rebuildMainFirstMatchHistory=rebuildMainFirstMatchHistory; this.resetGeneratedBrackets=resetGeneratedBrackets;`, context);
+vm.runInContext(`${functions}; this.createTournament=createTournament; this.standings=standings; this.selectMainQualifiers=selectMainQualifiers; this.setWinner=setWinner; this.addKnockoutFromGroups=addKnockoutFromGroups; this.advanceBracket=advanceBracket; this.maybeCreateNoGroupsConsolation=maybeCreateNoGroupsConsolation; this.canEditMatchResult=canEditMatchResult; this.updateTournamentStatus=updateTournamentStatus; this.makeRoundMatches=makeRoundMatches; this.assignUmpires=assignUmpires; this.groupAwareBracketSlots=groupAwareBracketSlots; this.canEditBracketPlayers=canEditBracketPlayers; this.swapBracketPlayers=swapBracketPlayers; this.deleteMatchResult=deleteMatchResult; this.planResultDeletion=planResultDeletion; this.rebuildMainFirstMatchHistory=rebuildMainFirstMatchHistory; this.resetGeneratedBrackets=resetGeneratedBrackets;`, context);
 const groupScheduler = source.slice(source.indexOf("function orderedGroupMatches"), source.indexOf("function orderedMatches"));
 vm.runInContext(`${groupScheduler}; this.orderedGroupMatches=orderedGroupMatches;`, context);
 const matchRendering = source.slice(source.indexOf("function orderedMatches"), source.indexOf("function renderGroups"));
@@ -759,7 +759,7 @@ test("el esquema solo muestra ganadores confirmados junto a jugadores clasificad
   for (const stage of ["main", "consolation"]) {
     for (const slots of [["p0", null, "p1", "p2"], ["p1", "p2", "p0", null]]) {
       const entries = players.map((player) => ({ playerId: player.id }));
-      const matches = context.makeRoundMatches(entries, stage, 1, [], slots);
+      const matches = context.makeRoundMatches(entries, stage, 1, slots);
       const pending = matches.find((match) => !match.bye);
       assert.equal(pending.winnerId, null);
       const finalNames = () => {
@@ -1218,7 +1218,7 @@ test("mantiene separados los seeds consecutivos al pasar de grupos a eliminatori
 
 test("intercala grupos en rotación al programar una sola mesa", () => {
   const groups = [{ id: "A" }, { id: "B" }, { id: "C" }];
-  const tournament = { groups };
+  const tournament = { groups, settings: { singleTable: true } };
   const matches = groups.flatMap((group, groupIndex) =>
     Array.from({ length: groupIndex === 1 ? 1 : groupIndex === 2 ? 2 : 3 }, (_, slot) => ({
       id: `${group.id}-${slot}`, groupId: group.id, slot, player1Id: `${group.id}-p1-${slot}`, player2Id: `${group.id}-p2-${slot}`,
@@ -1226,6 +1226,40 @@ test("intercala grupos en rotación al programar una sola mesa", () => {
   const order = context.orderedGroupMatches(tournament, matches).map((match) => match.groupId);
   assert.equal(JSON.stringify(order), JSON.stringify(["A", "B", "C", "A", "C", "A"]));
   assert.ok(order.every((groupId, index) => index === 0 || groupId !== order[index - 1]));
+});
+
+test("evita partidos consecutivos de un jugador dentro de cada grupo cuando es posible", () => {
+  for (const size of [2, 3, 4, 5, 6, 7, 8, 9]) {
+    for (const singleTable of [false, true]) {
+      const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: size }, (_, index) => ({
+        id: `p${index}`, name: `Jugador ${index}`,
+      })), settings: { bestOf: 1, mode: "groups", groupCount: 1, groupMethod: "seed", mainQualifiers: 2, singleTable } });
+      const ordered = context.orderedMatches(tournament, tournament.matches);
+      const repeats = ordered.slice(1).filter((match, index) =>
+        [match.player1Id, match.player2Id].some((id) => [ordered[index].player1Id, ordered[index].player2Id].includes(id)));
+      const unavoidable = size === 3 || size === 4 ? 2 : 0;
+      assert.equal(repeats.length, unavoidable, `${size} jugadores, una mesa: ${singleTable}`);
+      assert.equal(new Set(ordered.map((match) => match.id)).size, size * (size - 1) / 2);
+    }
+  }
+});
+
+test("al intercalar grupos conserva el descanso dentro de cada grupo y el orden al imprimir", () => {
+  const players = Array.from({ length: 10 }, (_, index) => ({ id: `p${index}`, name: `Jugador ${index}` }));
+  const tournament = context.createTournament({ name: "Prueba", players, settings: {
+    bestOf: 1, mode: "groups", groupCount: 2, groupMethod: "manual", mainQualifiers: 4, singleTable: true,
+  }, manualGroups: Object.fromEntries(players.map((player, index) => [player.id, index < 5 ? "0" : "1"])) });
+  const ordered = Array.from(context.orderedMatches(tournament, tournament.matches));
+  assert.ok(ordered.every((match, index) => index === 0 || match.groupId !== ordered[index - 1].groupId));
+  for (const group of tournament.groups) {
+    const matches = ordered.filter((match) => match.groupId === group.id);
+    assert.ok(matches.slice(1).every((match, index) =>
+      ![match.player1Id, match.player2Id].some((id) => [matches[index].player1Id, matches[index].player2Id].includes(id))));
+  }
+  ordered[2].status = "completed";
+  const pending = ordered.filter((match) => match.status === "pending").map((match) => match.id);
+  const printed = context.renderPrintMatches(tournament, "group");
+  assert.deepEqual([...printed.matchAll(/data-match-id="([^"]+)"/g)].map((match) => match[1]), pending);
 });
 
 test("guarda el orden manual de grupos también con una mesa y lo respeta al imprimir y recuperar", () => {
@@ -1243,6 +1277,17 @@ test("guarda el orden manual de grupos también con una mesa y lo respeta al imp
   const printed = context.renderPrintMatches(restored, "group");
   assert.deepEqual([...printed.matchAll(/data-match-id="([^"]+)"/g)].map((match) => match[1]), expected);
   assert.equal(context.moveMatch(tournament, original[0], original[2], true), false);
+});
+
+test("el orden manual también prevalece sobre el descanso automático con varias mesas", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 5 }, (_, index) => ({
+    id: `p${index}`, name: `Jugador ${index}`,
+  })), settings: { bestOf: 1, mode: "groups", groupCount: 1, groupMethod: "seed", mainQualifiers: 2, singleTable: false } });
+  const original = Array.from(context.orderedMatches(tournament, tournament.matches), (match) => match.id);
+  context.moveMatch(tournament, original[0], original[2], true);
+  const restored = JSON.parse(JSON.stringify(tournament));
+  assert.deepEqual(Array.from(context.orderedMatches(restored, restored.matches), (match) => match.id),
+    [...original.slice(1, 3), original[0], ...original.slice(3)]);
 });
 
 test("ordena cada ronda y cada liguilla por separado sin cambiar las posiciones del árbol", () => {
@@ -1295,6 +1340,61 @@ test("permite elegir solo árbitros que no juegan y conserva la elección en la 
   assert.ok(!html.includes(`value="${match.player1Id}"`));
   assert.ok(!html.includes(`value="${match.player2Id}"`));
   context.state.editingUmpire = null;
+});
+
+test("equilibra árbitros en grupos de distintos tamaños sin asignarlos a sus propios partidos", () => {
+  for (const sizes of [[3], [4], [5], [6], [3, 6], [2, 5]]) {
+    const players = Array.from({ length: sizes.reduce((sum, size) => sum + size, 0) }, (_, index) => ({
+      id: `p${index}`, name: `Jugador ${index}`,
+    }));
+    let index = 0;
+    const manualGroups = {};
+    sizes.forEach((size, group) => {
+      for (let count = 0; count < size; count++) manualGroups[players[index++].id] = String(group);
+    });
+    const tournament = context.createTournament({ name: "Prueba", players, settings: {
+      bestOf: 1, mode: "groups", groupCount: sizes.length, groupMethod: "manual", mainQualifiers: 2,
+    }, manualGroups });
+    const counts = new Map(players.map((player) => [player.id, 0]));
+    for (const match of tournament.matches) {
+      assert.ok(counts.has(match.umpireId));
+      assert.ok(![match.player1Id, match.player2Id].includes(match.umpireId));
+      counts.set(match.umpireId, counts.get(match.umpireId) + 1);
+    }
+    assert.ok(Math.max(...counts.values()) - Math.min(...counts.values()) <= 1, `grupos: ${sizes}`);
+  }
+});
+
+test("reequilibra asignaciones nuevas cuando una elección previa impide un reparto justo", () => {
+  const players = ["a", "b", "c", "d"].map((id) => ({ id }));
+  const matches = [
+    { player1Id: "b", player2Id: "d" },
+    { player1Id: "c", player2Id: "d" },
+    { player1Id: "c", player2Id: "d" },
+  ];
+  context.assignUmpires({ players, matches: [] }, matches, () => ["a", "b", "c", "d"]);
+  assert.equal(matches[0].umpireId, "c");
+  assert.equal(new Set(matches.map((match) => match.umpireId)).size, 3);
+});
+
+test("tiene en cuenta los árbitros guardados al generar una nueva ronda sin modificarlos", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
+    id: `p${index}`, name: `Jugador ${index}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: false } });
+  const firstRound = tournament.matches.slice();
+  for (const match of firstRound) {
+    if (![match.player1Id, match.player2Id].includes("p0")) context.setMatchUmpire(tournament, match.id, "p0");
+    Object.assign(match, { status: "completed", sets: [[11, 5]], winnerId: match.player1Id, loserId: match.player2Id });
+  }
+  const saved = firstRound.map((match) => match.umpireId);
+  context.advanceBracket(tournament, "main", 1);
+  const next = tournament.matches.filter((match) => match.round === 2);
+  assert.deepEqual(firstRound.map((match) => match.umpireId), saved);
+  assert.equal(next.length, 2);
+  for (const match of next) {
+    assert.ok(![match.player1Id, match.player2Id].includes(match.umpireId));
+    assert.notEqual(match.umpireId, "p0");
+  }
 });
 
 test("al intercambiar jugadores conserva el árbitro elegido salvo que pase a jugar el partido", () => {

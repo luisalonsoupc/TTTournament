@@ -238,7 +238,61 @@ function standings(tournament, group) {
   return [...overallBuckets.entries()].sort((a, b) => b[0] - a[0]).flatMap(([, bucket]) => rankTied(bucket));
 }
 
-function makeRoundMatches(entries, stage, round, previousLosers = [], playerSlots = null) {
+function assignUmpires(tournament, matches, preferredPlayers = () => []) {
+  const players = tournament.players.map((player) => player.id);
+  const counts = new Map(players.map((playerId) => [playerId, 0]));
+  const batch = new Set(matches);
+  for (const match of tournament.matches) {
+    if (!batch.has(match) && counts.has(match.umpireId)) counts.set(match.umpireId, counts.get(match.umpireId) + 1);
+  }
+  const assigned = new Map(players.map((playerId) => [playerId, new Set()]));
+  const choices = matches.map((match) => {
+    if (match.bye || !match.player1Id || !match.player2Id) return [];
+    const available = players.filter((playerId) => playerId !== match.player1Id && playerId !== match.player2Id);
+    const availableSet = new Set(available);
+    const preferred = [...new Set(preferredPlayers(match))].filter((playerId) => availableSet.has(playerId));
+    const preferredSet = new Set(preferred);
+    return [...preferred, ...available.filter((playerId) => !preferredSet.has(playerId))];
+  });
+  matches.forEach((match, index) => {
+    const eligible = choices[index];
+    if (!eligible.length) {
+      match.umpireId = null;
+      return;
+    }
+    let best = eligible.reduce((one, two) => counts.get(two) < counts.get(one) ? two : one);
+    const minimum = Math.min(...counts.values());
+    // Reassign only matches in this batch along a path to a less-used umpire.
+    const parents = new Map(eligible.map((playerId) => [playerId, null]));
+    const queue = [...eligible];
+    for (let head = 0; head < queue.length && counts.get(best) > minimum; head++) {
+      const current = queue[head];
+      for (const previousIndex of assigned.get(current)) {
+        for (const alternative of choices[previousIndex]) {
+          if (parents.has(alternative)) continue;
+          parents.set(alternative, { playerId: current, matchIndex: previousIndex });
+          queue.push(alternative);
+          if (counts.get(alternative) < counts.get(best)) best = alternative;
+          if (counts.get(best) === minimum) break;
+        }
+        if (counts.get(best) === minimum) break;
+      }
+    }
+    const endpoint = best;
+    while (parents.get(best)) {
+      const previous = parents.get(best);
+      matches[previous.matchIndex].umpireId = best;
+      assigned.get(previous.playerId).delete(previous.matchIndex);
+      assigned.get(best).add(previous.matchIndex);
+      best = previous.playerId;
+    }
+    match.umpireId = best;
+    assigned.get(best).add(index);
+    counts.set(endpoint, counts.get(endpoint) + 1);
+  });
+}
+
+function makeRoundMatches(entries, stage, round, playerSlots = null) {
   const size = 2 ** Math.ceil(Math.log2(Math.max(2, entries.length)));
   const seedOrder = seedSlotOrder(size);
   const ordered = [...entries];
@@ -256,14 +310,6 @@ function makeRoundMatches(entries, stage, round, previousLosers = [], playerSlot
       sets: [], winnerId: one && two ? null : one || two, loserId: null, status: one && two ? "pending" : "bye", bye: !one || !two, umpireId: null,
     };
     if (match.status === "bye") match.status = "completed";
-    if (stage !== "group" && match.player1Id && match.player2Id) {
-      const candidates = round === 1
-        ? entries.map((entry) => entry.playerId).filter((playerId) => playerId !== one && playerId !== two)
-        : previousLosers.filter((playerId) => playerId !== one && playerId !== two);
-      const fallback = entries.map((entry) => entry.playerId).filter((playerId) => playerId !== one && playerId !== two);
-      const eligible = candidates.length ? candidates : fallback;
-      match.umpireId = eligible.length ? eligible[Math.floor(Math.random() * eligible.length)] : null;
-    }
     matches.push(match);
   }
   return matches;
@@ -567,21 +613,22 @@ function createTournament(data) {
     for (const group of groups) {
       for (let i = 0; i < group.playerIds.length; i++) {
         for (let j = i + 1; j < group.playerIds.length; j++) {
-          const candidates = group.playerIds.filter((playerId) => playerId !== group.playerIds[i] && playerId !== group.playerIds[j]);
-          const eligible = candidates.length ? candidates : players.map((player) => player.id)
-            .filter((playerId) => playerId !== group.playerIds[i] && playerId !== group.playerIds[j]);
           tournament.matches.push({
             id: id(), stage: "group", groupId: group.id, round: 1, slot: tournament.matches.length + 1,
             player1Id: group.playerIds[i], player2Id: group.playerIds[j], sets: [], winnerId: null, loserId: null,
-            umpireId: eligible.length ? eligible[Math.floor(Math.random() * eligible.length)] : null, status: "pending",
+            umpireId: null, status: "pending",
           });
         }
       }
     }
+    const groupPlayers = new Map(groups.map((group) => [group.id, group.playerIds]));
+    assignUmpires(tournament, tournament.matches, (match) => groupPlayers.get(match.groupId));
   } else {
     const entries = [...players.filter((player) => player.seed).sort((a,b)=>a.seed-b.seed), ...shuffle(players.filter((player) => !player.seed))]
       .map((player) => ({ playerId: player.id }));
-    tournament.matches.push(...makeRoundMatches(entries, "main", 1));
+    const matches = makeRoundMatches(entries, "main", 1);
+    assignUmpires(tournament, matches, () => entries.map((entry) => entry.playerId));
+    tournament.matches.push(...matches);
   }
   return tournament;
 }
@@ -627,9 +674,11 @@ function addKnockoutFromGroups(tournament) {
   const mainSlots = mainEntries.length > 1 ? groupAwareBracketSlots(tournament, mainEntries, "Open A") : null;
   const consolationSlots = tournament.settings.consolation && consolationEntries.length
     ? groupAwareBracketSlots(tournament, consolationEntries, "Open B") : null;
-  const mainMatches = mainEntries.length > 1 ? makeRoundMatches(mainEntries, "main", 1, [], mainSlots) : [];
+  const mainMatches = mainEntries.length > 1 ? makeRoundMatches(mainEntries, "main", 1, mainSlots) : [];
   const consolationMatches = consolationSlots
-    ? makeRoundMatches(consolationEntries, "consolation", 1, [], consolationSlots) : [];
+    ? makeRoundMatches(consolationEntries, "consolation", 1, consolationSlots) : [];
+  assignUmpires(tournament, [...mainMatches, ...consolationMatches], (match) =>
+    (match.stage === "main" ? mainEntries : consolationEntries).map((entry) => entry.playerId));
   if (mainEntries.length === 1) tournament.winnerId=mainEntries[0].playerId;
   tournament.matches.push(...mainMatches, ...consolationMatches);
   updateDrawWarnings(tournament);
@@ -684,17 +733,19 @@ function swapBracketPlayers(tournament, stage, firstIndex, secondIndex) {
   first.match[first.key]=two;
   second.match[second.key]=one;
   const entrants=slots.map(({match,key})=>match[key]).filter(Boolean);
+  const needsUmpire=[];
   for(const match of new Set([first.match,second.match])) {
     match.bye=!match.player1Id||!match.player2Id;
     match.status=match.bye?"completed":"pending";
     match.winnerId=match.bye?match.player1Id||match.player2Id:null;
     match.loserId=null;
-    const eligible=entrants.filter((playerId)=>playerId!==match.player1Id&&playerId!==match.player2Id);
     if(match.bye)match.umpireId=null;
     else if(!match.umpireId||match.umpireId===match.player1Id||match.umpireId===match.player2Id) {
-      match.umpireId=eligible[Math.floor(Math.random()*eligible.length)]||null;
+      match.umpireId=null;
+      needsUmpire.push(match);
     }
   }
+  assignUmpires(tournament,needsUmpire,()=>entrants);
   if(tournament.settings.mode==="groups") updateDrawWarnings(tournament,true);
 }
 
@@ -731,18 +782,16 @@ function generatePlacementMatches(tournament, stage) {
     for(let i=0;i<pool.playerIds.length;i++) {
       for(let j=i+1;j<pool.playerIds.length;j++) {
         const player1Id=pool.playerIds[i],player2Id=pool.playerIds[j];
-        const umpires=[...entrants].filter((playerId)=>playerId!==player1Id&&playerId!==player2Id);
-        const fallback=tournament.players.map((player)=>player.id).filter((playerId)=>playerId!==player1Id&&playerId!==player2Id);
-        const eligible=umpires.length?umpires:fallback;
         matches.push({
           id:id(),stage:"placement",placementFor:stage,placementPoolId:pool.id,
           placementStart:pool.firstPlace,placementEnd:pool.lastPlace,
           round:1,slot:++slot,player1Id,player2Id,sets:[],winnerId:null,loserId:null,
-          umpireId:eligible.length?eligible[Math.floor(Math.random()*eligible.length)]:null,status:"pending",
+          umpireId:null,status:"pending",
         });
       }
     }
   }
+  assignUmpires(tournament,matches,()=>[...entrants]);
   tournament.placementPools.push(...pools);
   tournament.matches.push(...matches);
   tournament.placementGeneratedFor.push(stage);
@@ -762,7 +811,9 @@ function advanceBracket(tournament, stage, completedRound) {
   }
   const losers = currentRound.map((match) => match.loserId).filter(Boolean);
   const entries = winners.map((playerId) => ({ playerId }));
-  tournament.matches.push(...makeRoundMatches(entries, stage, completedRound + 1, losers, winners));
+  const matches = makeRoundMatches(entries, stage, completedRound + 1, winners);
+  assignUmpires(tournament, matches, () => losers);
+  tournament.matches.push(...matches);
 }
 
 function maybeCreateNoGroupsConsolation(tournament) {
@@ -772,7 +823,9 @@ function maybeCreateNoGroupsConsolation(tournament) {
   const losers = tournament.mainFirstLosers || [];
   if (losers.length > 1) {
     const entries = seedSort(tournament, losers).map((playerId) => ({ playerId }));
-    tournament.matches.push(...makeRoundMatches(entries, "consolation", 1, losers));
+    const matches = makeRoundMatches(entries, "consolation", 1);
+    assignUmpires(tournament, matches, () => losers);
+    tournament.matches.push(...matches);
   }
   tournament.consolationGenerated = true;
   generatePlacementMatches(tournament, "consolation");
@@ -1034,13 +1087,13 @@ function isMatchPlayable(match) {
 function orderedGroupMatches(tournament,matches) {
   const queues=tournament.groups.map((group)=>({
     groupId:group.id,
-    matches:matches.filter((match)=>match.groupId===group.id).sort((a,b)=>a.slot-b.slot),
+    matches:orderGroupRoundRobin(group,matches.filter((match)=>match.groupId===group.id).sort((a,b)=>a.slot-b.slot)),
   }));
+  if(!tournament.settings.singleTable)return queues.flatMap((queue)=>queue.matches);
   const ordered=[];
   let remaining=queues.reduce((sum,queue)=>sum+queue.matches.length,0);
   let pointer=0;
   let lastGroupId=null;
-  let lastPlayers=new Set();
   while(remaining>0) {
     const activeCount=queues.filter((queue)=>queue.matches.length>0).length;
     let groupIndex=-1;
@@ -1053,36 +1106,101 @@ function orderedGroupMatches(tournament,matches) {
     }
     if(groupIndex<0) groupIndex=queues.findIndex((queue)=>queue.matches.length>0);
     const queue=queues[groupIndex];
-    let matchIndex=queue.matches.findIndex((match)=>!lastPlayers.has(match.player1Id)&&!lastPlayers.has(match.player2Id));
-    if(matchIndex<0) matchIndex=0;
-    const [match]=queue.matches.splice(matchIndex,1);
+    const match=queue.matches.shift();
     ordered.push(match);
     remaining--;
     lastGroupId=queue.groupId;
-    lastPlayers=new Set([match.player1Id,match.player2Id]);
     pointer=(groupIndex+1)%queues.length;
   }
   return ordered;
 }
 
+function orderGroupRoundRobin(group,matches) {
+  if(!matches.length)return [];
+  const players=group.playerIds||[];
+  const pairs=new Map(players.map((playerId)=>[playerId,new Map()]));
+  for(const match of matches) {
+    if(!pairs.has(match.player1Id)||!pairs.has(match.player2Id)||pairs.get(match.player1Id).has(match.player2Id))break;
+    pairs.get(match.player1Id).set(match.player2Id,match);
+    pairs.get(match.player2Id).set(match.player1Id,match);
+  }
+  const complete=matches.length===players.length*(players.length-1)/2&&
+    players.every((playerId)=>pairs.get(playerId).size===players.length-1);
+  if(!complete) {
+    const remaining=[...matches],ordered=[];
+    let last=null;
+    while(remaining.length) {
+      let index=remaining.findIndex((match)=>!last||!matchesSharePlayer(last,match));
+      if(index<0)index=0;
+      last=remaining.splice(index,1)[0];
+      ordered.push(last);
+    }
+    return ordered;
+  }
+  const rotation=[...players];
+  if(rotation.length%2)rotation.push(null);
+  const rounds=[];
+  for(let round=0;round<rotation.length-1;round++) {
+    const scheduled=[];
+    for(let i=0;i<rotation.length/2;i++) {
+      const one=rotation[i],two=rotation[rotation.length-1-i];
+      if(one!==null&&two!==null)scheduled.push(pairs.get(one).get(two));
+    }
+    if(scheduled.length)rounds.push(scheduled);
+    rotation.splice(1,0,rotation.pop());
+  }
+  let states=rounds[0].map((last)=>({
+    round:0,last,first:rounds[0].find((match)=>match!==last)||last,cost:0,previous:null,
+  }));
+  // Matches within a round are disjoint, so only round boundaries can repeat a player.
+  for(let round=1;round<rounds.length;round++) {
+    states=rounds[round].map((last)=>{
+      const others=rounds[round].filter((match)=>match!==last);
+      let best=null;
+      for(const previous of states) {
+        const first=others.find((match)=>!matchesSharePlayer(previous.last,match))||others[0]||last;
+        const cost=previous.cost+Number(matchesSharePlayer(previous.last,first));
+        if(!best||cost<best.cost)best={round,last,first,cost,previous};
+      }
+      return best;
+    });
+  }
+  let current=states.reduce((best,state)=>state.cost<best.cost?state:best);
+  const orderedRounds=[];
+  while(current) {
+    const middle=rounds[current.round].filter((match)=>match!==current.first&&match!==current.last);
+    orderedRounds.unshift([current.first,...middle,...(current.last===current.first?[]:[current.last])]);
+    current=current.previous;
+  }
+  return orderedRounds.flat();
+}
+
+function matchesSharePlayer(one,two) {
+  return one.player1Id===two.player1Id||one.player1Id===two.player2Id||
+    one.player2Id===two.player1Id||one.player2Id===two.player2Id;
+}
+
 function orderedMatches(tournament, matches) {
   const sorted=[...matches].sort((a,b)=>a.round-b.round||a.slot-b.slot);
   let ordered=sorted;
-  if(tournament.settings.singleTable) {
-    if(sorted.every((match)=>match.stage==="group")) ordered=orderedGroupMatches(tournament,sorted);
-    else {
-      ordered=[];
-      let lastPlayers=new Set();
-      const rounds=[...new Set(sorted.map((match)=>match.round))];
-      for(const round of rounds) {
-        const pending=sorted.filter((match)=>match.round===round);
-        while(pending.length) {
-          let index=pending.findIndex((match)=>!match.player1Id||!lastPlayers.has(match.player1Id)&&!lastPlayers.has(match.player2Id));
-          if(index<0) index=0;
-          const [match]=pending.splice(index,1);
-          ordered.push(match);
-          if(match.player1Id&&match.player2Id)lastPlayers=new Set([match.player1Id,match.player2Id]);
-        }
+  if(sorted.length&&sorted.every((match)=>match.stage==="group")) {
+    const groupMatches=(tournament.matches||[]).filter((match)=>match.stage==="group");
+    const allIds=new Set(groupMatches.map((match)=>match.id));
+    const source=sorted.every((match)=>allIds.has(match.id))?groupMatches:sorted;
+    const selected=new Set(sorted.map((match)=>match.id));
+    ordered=orderedGroupMatches(tournament,source).filter((match)=>selected.has(match.id));
+  } else if(tournament.settings.singleTable) {
+    ordered=[];
+    let lastPlayers=new Set();
+    const rounds=[...new Set(sorted.map((match)=>match.round))];
+    for(const round of rounds) {
+      const pending=sorted.filter((match)=>match.round===round);
+      while(pending.length) {
+        let index=pending.findIndex((match)=>!match.player1Id||!lastPlayers.has(match.player1Id)&&!lastPlayers.has(match.player2Id));
+        if(index<0) index=0;
+        const [match]=pending.splice(index,1);
+        ordered.push(match);
+        if(match.player1Id&&match.player2Id)lastPlayers=new Set([match.player1Id,match.player2Id]);
       }
     }
   }
