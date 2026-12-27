@@ -4,6 +4,8 @@ Aplicación web adaptable a móviles para organizar grupos, eliminatorias, árbi
 
 En torneos con grupos se configura el número total de clasificados a Open A; las plazas se asignan por posición y las plazas parciales entre grupos se comparan por promedio de sets ganados por partido. Si se activa Open B, participan allí todos los demás jugadores. Al activar una sola mesa, los partidos de grupos se alternan por grupo en rotación, sin agruparlos por completo.
 
+En la vista de lista se puede cambiar el orden arrastrando cada partido, o usando las flechas; en móviles se arrastra desde el asa. El orden se guarda para la lista de grupos, cada ronda de cada Open y cada liguilla por puestos, sin modificar las posiciones del cuadro. El orden manual sustituye al automático de una mesa. El botón «Editar árbitro» permite escoger a cualquier jugador que no dispute ese partido.
+
 Al generar los Opens desde los grupos, los BYEs se asignan primero a los mejores clasificados de cada Open. Los demás se enfrentan procurando separar a los jugadores del mismo grupo y cruzar las posiciones más distantes (primeros contra últimos, segundos contra penúltimos, etc.). Para comparar jugadores de la misma posición entre grupos se utilizan los mismos criterios que para asignar las plazas de Open A. Si no es posible evitar todos los cruces de un mismo grupo, se muestra una advertencia.
 
 Antes de anotar ningún resultado de eliminatorias o puestos, en cada Open se pueden intercambiar dos plazas de la primera ronda, incluidos los BYEs, tanto en la vista de lista como en la esquemática. El intercambio conserva los participantes y actualiza los pases directos y los avisos de cruces del mismo grupo.

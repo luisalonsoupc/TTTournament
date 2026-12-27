@@ -19,7 +19,7 @@ vm.runInContext(`${functions}; this.createTournament=createTournament; this.stan
 const groupScheduler = source.slice(source.indexOf("function orderedGroupMatches"), source.indexOf("function orderedMatches"));
 vm.runInContext(`${groupScheduler}; this.orderedGroupMatches=orderedGroupMatches;`, context);
 const matchRendering = source.slice(source.indexOf("function orderedMatches"), source.indexOf("function renderGroups"));
-vm.runInContext(`${matchRendering}; this.matchCard=matchCard; this.renderMatchList=renderMatchList;`, context);
+vm.runInContext(`${matchRendering}; this.matchCard=matchCard; this.renderMatchList=renderMatchList; this.orderedMatches=orderedMatches; this.moveMatch=moveMatch; this.setMatchUmpire=setMatchUmpire;`, context);
 const roundLabels = source.slice(source.indexOf("function eliminationRoundLabel"), source.indexOf("function renderKnockout"));
 vm.runInContext(`${roundLabels}; this.eliminationRoundLabel=eliminationRoundLabel;`, context);
 const bracketTree = source.slice(source.indexOf("function renderBracketTree"), source.indexOf("function enableBracketDrag"));
@@ -928,4 +928,102 @@ test("intercala grupos en rotación al programar una sola mesa", () => {
   const order = context.orderedGroupMatches(tournament, matches).map((match) => match.groupId);
   assert.equal(JSON.stringify(order), JSON.stringify(["A", "B", "C", "A", "C", "A"]));
   assert.ok(order.every((groupId, index) => index === 0 || groupId !== order[index - 1]));
+});
+
+test("guarda el orden manual de grupos también con una mesa y lo respeta al imprimir y recuperar", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
+    id: `p${index}`, name: `Jugador ${index}`,
+  })), settings: { bestOf: 1, mode: "groups", groupCount: 2, groupMethod: "manual", mainQualifiers: 4, singleTable: true },
+  manualGroups: { p0: "0", p1: "0", p2: "0", p3: "0", p4: "1", p5: "1", p6: "1", p7: "1" } });
+  const original = Array.from(context.orderedMatches(tournament, tournament.matches), (match) => match.id);
+  const slots = Array.from(tournament.matches, (match) => match.slot);
+  assert.equal(context.moveMatch(tournament, original[0], original[2], true), true);
+  const expected = [...original.slice(1, 3), original[0], ...original.slice(3)];
+  const restored = JSON.parse(JSON.stringify(tournament));
+  assert.deepEqual(Array.from(context.orderedMatches(restored, restored.matches), (match) => match.id), expected);
+  assert.deepEqual(Array.from(tournament.matches, (match) => match.slot), slots);
+  const printed = context.renderPrintMatches(restored, "group");
+  assert.deepEqual([...printed.matchAll(/data-match-id="([^"]+)"/g)].map((match) => match[1]), expected);
+  assert.equal(context.moveMatch(tournament, original[0], original[2], true), false);
+});
+
+test("ordena cada ronda y cada liguilla por separado sin cambiar las posiciones del árbol", () => {
+  const matches = [
+    { id: "a", stage: "main", round: 1, slot: 1 },
+    { id: "b", stage: "main", round: 1, slot: 2 },
+    { id: "c", stage: "main", round: 2, slot: 1 },
+    { id: "d", stage: "consolation", round: 1, slot: 1 },
+    { id: "e", stage: "placement", placementPoolId: "pool1", round: 1, slot: 1 },
+    { id: "f", stage: "placement", placementPoolId: "pool1", round: 1, slot: 2 },
+    { id: "g", stage: "placement", placementPoolId: "pool2", round: 1, slot: 1 },
+  ];
+  const tournament = { settings: { singleTable: false }, matches };
+  assert.equal(context.moveMatch(tournament, "a", "b", true), true);
+  assert.equal(context.moveMatch(tournament, "f", "e", false), true);
+  assert.deepEqual(Array.from(context.orderedMatches(tournament, matches.slice(0, 3)), (match) => match.id), ["b", "a", "c"]);
+  assert.deepEqual(Array.from(context.orderedMatches(tournament, matches.slice(4, 6)), (match) => match.id), ["f", "e"]);
+  for (const other of ["c", "d", "g"]) assert.throws(() => context.moveMatch(tournament, "a", other, false), /misma lista/);
+  assert.equal(matches[0].slot, 1);
+  assert.equal(matches[1].slot, 2);
+});
+
+test("al deshacer los cuadros conserva el orden de grupos y descarta el de los partidos eliminados", () => {
+  const tournament = rankedGroupTournament(3, 8);
+  const groups = context.orderedMatches(tournament, tournament.matches.filter((match) => match.stage === "group"));
+  const main = context.orderedMatches(tournament, tournament.matches.filter((match) => match.stage === "main"));
+  context.moveMatch(tournament, groups[0].id, groups[1].id, true);
+  context.moveMatch(tournament, main[0].id, main[1].id, true);
+  const groupOrder = Array.from(tournament.matchOrders.group);
+  context.resetGeneratedBrackets(tournament);
+  assert.deepEqual(Array.from(tournament.matchOrders.group), groupOrder);
+  assert.equal(tournament.matchOrders["main:1"], undefined);
+  assert.deepEqual(Array.from(context.orderedMatches(tournament, tournament.matches), (match) => match.id), groupOrder);
+});
+
+test("permite elegir solo árbitros que no juegan y conserva la elección en la copia", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 4 }, (_, index) => ({
+    id: `p${index}`, name: `Jugador ${index}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: false } });
+  const match = tournament.matches[0];
+  const eligible = tournament.players.filter((player) => ![match.player1Id, match.player2Id].includes(player.id));
+  assert.throws(() => context.setMatchUmpire(tournament, match.id, match.player1Id), /no dispute/);
+  assert.throws(() => context.setMatchUmpire(tournament, match.id, "desconocido"), /no dispute/);
+  context.setMatchUmpire(tournament, match.id, eligible[0].id);
+  assert.equal(JSON.parse(JSON.stringify(tournament)).matches[0].umpireId, eligible[0].id);
+  context.state.editingUmpire = match.id;
+  const html = context.matchCard(tournament, match, null, false);
+  assert.match(html, /Guardar árbitro/);
+  assert.ok(html.includes(`value="${eligible[0].id}" selected`));
+  assert.ok(!html.includes(`value="${match.player1Id}"`));
+  assert.ok(!html.includes(`value="${match.player2Id}"`));
+  context.state.editingUmpire = null;
+});
+
+test("al intercambiar jugadores conserva el árbitro elegido salvo que pase a jugar el partido", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
+    id: `p${index}`, name: `Jugador ${index}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: false } });
+  const matches = tournament.matches.filter((match) => match.stage === "main").sort((a, b) => a.slot - b.slot);
+  const umpire = matches[2].player1Id;
+  context.setMatchUmpire(tournament, matches[0].id, umpire);
+  context.swapBracketPlayers(tournament, "main", 0, 2);
+  assert.equal(matches[0].umpireId, umpire);
+  context.swapBracketPlayers(tournament, "main", 0, 4);
+  assert.ok([matches[0].player1Id, matches[0].player2Id].includes(umpire));
+  assert.ok(![matches[0].player1Id, matches[0].player2Id].includes(matches[0].umpireId));
+});
+
+test("no asigna como árbitro a un jugador del partido cuando faltan candidatos en su grupo", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 4 }, (_, index) => ({
+    id: `p${index}`, name: `Jugador ${index}`,
+  })), settings: { bestOf: 1, mode: "groups", groupCount: 2, groupMethod: "manual", mainQualifiers: 2 },
+  manualGroups: { p0: "0", p1: "0", p2: "1", p3: "1" } });
+  for (const match of tournament.matches) {
+    assert.ok(match.umpireId);
+    assert.ok(![match.player1Id, match.player2Id].includes(match.umpireId));
+  }
+  const knockout = context.createTournament({ name: "Dos jugadores", players: [{ name: "A" }, { name: "B" }],
+    settings: { bestOf: 1, mode: "knockout", consolation: false } });
+  assert.equal(knockout.matches[0].umpireId, null);
+  assert.match(context.matchCard(knockout, knockout.matches[0], null, false), /disabled title="No hay jugadores disponibles"/);
 });

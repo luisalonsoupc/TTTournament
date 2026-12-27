@@ -1,7 +1,7 @@
 const app = document.querySelector("#app");
 const homeButton = document.querySelector("#homeButton");
 const toastElement = document.querySelector("#toast");
-const state = { tournament: null, tab: "groups", editingMatch: null, bracketViews: { main: "list", consolation: "list" } };
+const state = { tournament: null, tab: "groups", editingMatch: null, editingUmpire: null, bracketViews: { main: "list", consolation: "list" } };
 const id = () => crypto.randomUUID();
 const playerName = (tournament, playerId) => tournament.players.find((player) => player.id === playerId)?.name || "Por decidir";
 
@@ -259,7 +259,7 @@ function makeRoundMatches(entries, stage, round, previousLosers = [], playerSlot
         ? entries.map((entry) => entry.playerId).filter((playerId) => playerId !== one && playerId !== two)
         : previousLosers.filter((playerId) => playerId !== one && playerId !== two);
       const fallback = entries.map((entry) => entry.playerId).filter((playerId) => playerId !== one && playerId !== two);
-      const eligible = candidates.length ? candidates : fallback.length ? fallback : entries.map((entry) => entry.playerId);
+      const eligible = candidates.length ? candidates : fallback;
       match.umpireId = eligible.length ? eligible[Math.floor(Math.random() * eligible.length)] : null;
     }
     matches.push(match);
@@ -566,10 +566,12 @@ function createTournament(data) {
       for (let i = 0; i < group.playerIds.length; i++) {
         for (let j = i + 1; j < group.playerIds.length; j++) {
           const candidates = group.playerIds.filter((playerId) => playerId !== group.playerIds[i] && playerId !== group.playerIds[j]);
+          const eligible = candidates.length ? candidates : players.map((player) => player.id)
+            .filter((playerId) => playerId !== group.playerIds[i] && playerId !== group.playerIds[j]);
           tournament.matches.push({
             id: id(), stage: "group", groupId: group.id, round: 1, slot: tournament.matches.length + 1,
             player1Id: group.playerIds[i], player2Id: group.playerIds[j], sets: [], winnerId: null, loserId: null,
-            umpireId: (candidates.length ? candidates : group.playerIds)[Math.floor(Math.random() * (candidates.length ? candidates.length : group.playerIds.length))] || null, status: "pending",
+            umpireId: eligible.length ? eligible[Math.floor(Math.random() * eligible.length)] : null, status: "pending",
           });
         }
       }
@@ -686,7 +688,10 @@ function swapBracketPlayers(tournament, stage, firstIndex, secondIndex) {
     match.winnerId=match.bye?match.player1Id||match.player2Id:null;
     match.loserId=null;
     const eligible=entrants.filter((playerId)=>playerId!==match.player1Id&&playerId!==match.player2Id);
-    match.umpireId=match.bye?null:eligible[Math.floor(Math.random()*eligible.length)]||null;
+    if(match.bye)match.umpireId=null;
+    else if(!match.umpireId||match.umpireId===match.player1Id||match.umpireId===match.player2Id) {
+      match.umpireId=eligible[Math.floor(Math.random()*eligible.length)]||null;
+    }
   }
   if(tournament.settings.mode==="groups") updateDrawWarnings(tournament,true);
 }
@@ -802,6 +807,7 @@ function canEditMatchResult(tournament, match) {
 
 function resetGeneratedBrackets(tournament) {
   tournament.matches=tournament.matches.filter((match)=>match.stage==="group");
+  pruneMatchOrders(tournament);
   tournament.mainGenerated=false;
   tournament.consolationGenerated=false;
   tournament.placementPools=[];
@@ -852,6 +858,7 @@ function deleteMatchResult(tournament, match) {
     }
     if (match.stage==="main") tournament.winnerId=null;
     if (plan.resetConsolation) tournament.consolationGenerated=false;
+    pruneMatchOrders(tournament);
   }
   Object.assign(match,{sets:[],winnerId:null,loserId:null,status:"pending"});
   if (match.stage==="main"&&tournament.settings.mode==="knockout") rebuildMainFirstMatchHistory(tournament);
@@ -1058,22 +1065,81 @@ function orderedGroupMatches(tournament,matches) {
 
 function orderedMatches(tournament, matches) {
   const sorted=[...matches].sort((a,b)=>a.round-b.round||a.slot-b.slot);
-  if(!tournament.settings.singleTable) return sorted;
-  if(sorted.every((match)=>match.stage==="group")) return orderedGroupMatches(tournament,sorted);
-  const ordered=[];
-  let lastPlayers=new Set();
-  const rounds=[...new Set(sorted.map((match)=>match.round))];
-  for(const round of rounds) {
-    const pending=sorted.filter((match)=>match.round===round);
-    while(pending.length) {
-      let index=pending.findIndex((match)=>!match.player1Id||!lastPlayers.has(match.player1Id)&&!lastPlayers.has(match.player2Id));
-      if(index<0) index=0;
-      const [match]=pending.splice(index,1);
-      ordered.push(match);
-      if(match.player1Id&&match.player2Id)lastPlayers=new Set([match.player1Id,match.player2Id]);
+  let ordered=sorted;
+  if(tournament.settings.singleTable) {
+    if(sorted.every((match)=>match.stage==="group")) ordered=orderedGroupMatches(tournament,sorted);
+    else {
+      ordered=[];
+      let lastPlayers=new Set();
+      const rounds=[...new Set(sorted.map((match)=>match.round))];
+      for(const round of rounds) {
+        const pending=sorted.filter((match)=>match.round===round);
+        while(pending.length) {
+          let index=pending.findIndex((match)=>!match.player1Id||!lastPlayers.has(match.player1Id)&&!lastPlayers.has(match.player2Id));
+          if(index<0) index=0;
+          const [match]=pending.splice(index,1);
+          ordered.push(match);
+          if(match.player1Id&&match.player2Id)lastPlayers=new Set([match.player1Id,match.player2Id]);
+        }
+      }
     }
   }
+  const positions=new Map();
+  ordered.forEach((match,index)=>{
+    const key=matchOrderKey(match);
+    if(!positions.has(key))positions.set(key,[]);
+    positions.get(key).push(index);
+  });
+  for(const [key,indexes] of positions) {
+    const custom=tournament.matchOrders?.[key];
+    if(!Array.isArray(custom))continue;
+    const rank=new Map(custom.map((matchId,index)=>[matchId,index]));
+    const scoped=indexes.map((index)=>ordered[index]).sort((a,b)=>
+      (rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity));
+    indexes.forEach((index,position)=>{ordered[index]=scoped[position];});
+  }
   return ordered;
+}
+
+function matchOrderKey(match) {
+  if(match.stage==="group")return "group";
+  if(match.stage==="placement")return `placement:${match.placementPoolId}`;
+  return `${match.stage}:${match.round}`;
+}
+
+function pruneMatchOrders(tournament) {
+  if(!tournament.matchOrders)return;
+  for(const [key,order] of Object.entries(tournament.matchOrders)) {
+    const active=new Set(tournament.matches.filter((match)=>matchOrderKey(match)===key).map((match)=>match.id));
+    const remaining=Array.isArray(order)?order.filter((matchId)=>active.has(matchId)):[];
+    if(remaining.length)tournament.matchOrders[key]=remaining;
+    else delete tournament.matchOrders[key];
+  }
+}
+
+function moveMatch(tournament,matchId,targetId,after) {
+  const match=tournament.matches.find((item)=>item.id===matchId);
+  const target=tournament.matches.find((item)=>item.id===targetId);
+  if(!match||!target||matchOrderKey(match)!==matchOrderKey(target))throw new Error("Los partidos deben pertenecer a la misma lista.");
+  if(match===target)return false;
+  const key=matchOrderKey(match);
+  const ordered=orderedMatches(tournament,tournament.matches.filter((item)=>matchOrderKey(item)===key));
+  const original=ordered.map((item)=>item.id);
+  ordered.splice(ordered.indexOf(match),1);
+  ordered.splice(ordered.indexOf(target)+(after?1:0),0,match);
+  if(ordered.every((item,index)=>item.id===original[index]))return false;
+  tournament.matchOrders ||= {};
+  tournament.matchOrders[key]=ordered.map((item)=>item.id);
+  return true;
+}
+
+function setMatchUmpire(tournament,matchId,umpireId) {
+  const match=tournament.matches.find((item)=>item.id===matchId);
+  if(!match||match.bye||!match.player1Id||!match.player2Id)throw new Error("Este partido no necesita árbitro.");
+  if(!tournament.players.some((player)=>player.id===umpireId)||umpireId===match.player1Id||umpireId===match.player2Id) {
+    throw new Error("Elige como árbitro a un jugador que no dispute el partido.");
+  }
+  match.umpireId=umpireId;
 }
 
 function renderScoreRows(match, first, second) {
@@ -1085,7 +1151,7 @@ function renderScoreRows(match, first, second) {
   return `<div class="score-rows" style="--set-count:${match.sets.length}">${rows.join("")}</div>`;
 }
 
-function matchCard(tournament, match, scheduleIndex, editable) {
+function matchCard(tournament, match, scheduleIndex, editable, reorderable=false) {
   const p1=match.player1Id?playerName(tournament,match.player1Id):match.bye?"BYE":"Por decidir";
   const p2=match.player2Id?playerName(tournament,match.player2Id):match.bye?"BYE":"Por decidir";
   const stageMatches=match.stage==="group"?[]:tournament.matches.filter((candidate)=>candidate.stage===match.stage);
@@ -1097,19 +1163,28 @@ function matchCard(tournament, match, scheduleIndex, editable) {
       ?`${match.placementFor==="main"?"Open A":"Open B"} · Puestos ${match.placementStart}–${match.placementEnd}`
       :`${match.stage==="main"?"Open A":"Open B"} · ${eliminationRoundLabel(match.round,totalRounds)}`;
   const umpire=match.umpireId?playerName(tournament,match.umpireId):"Por asignar";
-  return `<article class="match-card"><div class="match-top"><span class="badge ${match.status==="completed"?"done":"pending"}">${escapeHtml(stageLabel)}</span><span class="subtle">${scheduleIndex?`Partido ${scheduleIndex} · `:""}${match.bye?"BYE":match.status==="completed"?"Finalizado":"Pendiente"}</span></div>
+  const eligible=tournament.players.filter((player)=>player.id!==match.player1Id&&player.id!==match.player2Id);
+  const umpireControls=!match.bye&&match.player1Id&&match.player2Id
+    ?`<button type="button" class="button button-outline" data-edit-umpire="${escapeHtml(match.id)}"${eligible.length?"":' disabled title="No hay jugadores disponibles"'}>Editar árbitro</button>`:"";
+  const umpireForm=state.editingUmpire===match.id&&!match.bye&&match.player1Id&&match.player2Id&&eligible.length
+    ?`<form class="umpire-form" data-umpire-form="${escapeHtml(match.id)}"><div class="field"><label>Árbitro<select name="umpire" required><option value="" disabled${eligible.some((player)=>player.id===match.umpireId)?"":" selected"}>Elige un jugador</option>${eligible.map((player)=>`<option value="${escapeHtml(player.id)}"${player.id===match.umpireId?" selected":""}>${escapeHtml(player.name)}</option>`).join("")}</select></label></div><div class="form-actions"><button type="button" class="button button-quiet" data-cancel-umpire>Cancelar</button><button class="button button-lime">Guardar árbitro</button></div></form>`:"";
+  const reorderControls=reorderable?`<span class="match-reorder-controls"><span class="match-drag-handle" title="Arrastrar partido" aria-hidden="true">⠿</span><button type="button" class="match-move" data-move-match="up" aria-label="Mover partido arriba"${reorderable.index===0?" disabled":""}>↑</button><button type="button" class="match-move" data-move-match="down" aria-label="Mover partido abajo"${reorderable.index===reorderable.count-1?" disabled":""}>↓</button></span>`:"";
+  return `<article class="match-card" data-match-id="${escapeHtml(match.id)}"><div class="match-top"><span class="badge ${match.status==="completed"?"done":"pending"}">${escapeHtml(stageLabel)}</span><span class="match-top-actions"><span class="subtle">${scheduleIndex?`Partido ${scheduleIndex} · `:""}${match.bye?"BYE":match.status==="completed"?"Finalizado":"Pendiente"}</span>${reorderControls}</span></div>
     ${renderScoreRows(match,p1,p2)}
-    <div class="match-result"><span class="scoreline">${match.bye?"Pasa por BYE":`Árbitro: ${escapeHtml(umpire)}`}</span>
+    <div class="match-result"><span class="scoreline">${match.bye?"Pasa por BYE":`Árbitro: ${escapeHtml(umpire)}`}</span>${umpireControls}
     ${match.status==="pending"||editable||match.status==="completed"&&match.sets.length&&!match.bye?`<button class="button button-outline" data-result="${match.id}">${match.status==="completed"?"Editar resultado":"Anotar resultado"}</button>`:""}</div>
-    ${state.editingMatch===match.id?scoreForm(tournament,match):""}</article>`;
+    ${umpireForm}${state.editingMatch===match.id?scoreForm(tournament,match):""}</article>`;
 }
 
 function renderMatchList(tournament,matches,showScheduleNumbers=true) {
   let scheduleNumber=0;
-  return orderedMatches(tournament,matches).map((match)=>{
+  const ordered=orderedMatches(tournament,matches);
+  const cards=ordered.map((match,index)=>{
     const number=showScheduleNumbers&&tournament.settings.singleTable&&match.player1Id&&match.player2Id?++scheduleNumber:null;
-    return matchCard(tournament,match,number,canEditMatchResult(tournament,match));
+    return matchCard(tournament,match,number,canEditMatchResult(tournament,match),
+      ordered.length>1?{index,count:ordered.length}:false);
   }).join("");
+  return `<div class="match-list" data-match-list>${cards}</div>`;
 }
 
 function scoreForm(tournament,match) {
@@ -1400,6 +1475,80 @@ function enableBracketDrag(viewport) {
   viewport.addEventListener("pointercancel",finish);
 }
 
+function enableMatchDrag(list,onMove) {
+  let drag=null;
+  let scrollFrame=null;
+  const clearMarker=()=>{
+    list.querySelectorAll(".drop-before,.drop-after").forEach((card)=>card.classList.remove("drop-before","drop-after"));
+  };
+  const updateMarker=()=>{
+    clearMarker();
+    const bounds=list.getBoundingClientRect();
+    if(drag.x<bounds.left||drag.x>bounds.right||drag.y<bounds.top-20||drag.y>bounds.bottom+20) {
+      drag.target=null;
+      return;
+    }
+    const cards=[...list.children].filter((card)=>card!==drag.card);
+    const next=cards.find((card)=>{
+      const rect=card.getBoundingClientRect();
+      return drag.y<rect.top+rect.height/2;
+    });
+    drag.target=next||cards[cards.length-1];
+    drag.after=!next;
+    drag.target.classList.add(drag.after?"drop-after":"drop-before");
+  };
+  const scrollWhileDragging=()=>{
+    scrollFrame=null;
+    if(!drag||!drag.active||!drag.scroll)return;
+    window.scrollBy(0,drag.scroll);
+    updateMarker();
+    scrollFrame=requestAnimationFrame(scrollWhileDragging);
+  };
+  list.addEventListener("pointerdown",(event)=>{
+    if(event.button!==undefined&&event.button!==0)return;
+    if(event.target.closest("button,input,select,textarea,a,form"))return;
+    if(event.pointerType==="touch"&&!event.target.closest(".match-drag-handle"))return;
+    const card=event.target.closest(".match-card");
+    if(!card||card.parentElement!==list||list.children.length<2)return;
+    drag={card,pointerId:event.pointerId,startX:event.clientX,startY:event.clientY,active:false,target:null,after:false,scroll:0};
+    card.setPointerCapture(event.pointerId);
+  });
+  list.addEventListener("pointermove",(event)=>{
+    if(!drag||event.pointerId!==drag.pointerId)return;
+    if(!drag.active&&Math.hypot(event.clientX-drag.startX,event.clientY-drag.startY)<6)return;
+    drag.active=true;
+    drag.card.classList.add("match-dragging");
+    drag.x=event.clientX;
+    drag.y=event.clientY;
+    updateMarker();
+    drag.scroll=event.clientY<50?-12:event.clientY>window.innerHeight-50?12:0;
+    if(drag.scroll&&scrollFrame===null)scrollFrame=requestAnimationFrame(scrollWhileDragging);
+    event.preventDefault();
+  });
+  const finish=(event,cancelled)=>{
+    if(!drag||event.pointerId!==drag.pointerId)return;
+    const current=drag;
+    drag=null;
+    if(scrollFrame!==null)cancelAnimationFrame(scrollFrame);
+    scrollFrame=null;
+    current.card.classList.remove("match-dragging");
+    clearMarker();
+    if(!cancelled&&current.active&&current.target)onMove(current.card.dataset.matchId,current.target.dataset.matchId,current.after);
+  };
+  list.addEventListener("pointerup",(event)=>finish(event,false));
+  list.addEventListener("pointercancel",(event)=>finish(event,true));
+  list.addEventListener("click",(event)=>{
+    const button=event.target.closest("[data-move-match]");
+    if(!button)return;
+    const card=button.closest(".match-card");
+    const cards=[...list.children];
+    const index=cards.indexOf(card);
+    const after=button.dataset.moveMatch==="down";
+    const target=cards[index+(after?1:-1)];
+    if(target)onMove(card.dataset.matchId,target.dataset.matchId,after);
+  });
+}
+
 function renderTournament() {
   const tournament=state.tournament;
   if(!tournament)return;
@@ -1420,7 +1569,7 @@ function renderTournament() {
       if(error.name!=="AbortError")toast(error.message);
     }
   });
-  document.querySelectorAll("[data-tab]").forEach((button)=>button.addEventListener("click",()=>{state.tab=button.dataset.tab;state.editingMatch=null;renderTournament();}));
+  document.querySelectorAll("[data-tab]").forEach((button)=>button.addEventListener("click",()=>{state.tab=button.dataset.tab;state.editingMatch=null;state.editingUmpire=null;renderTournament();}));
   document.querySelectorAll("[data-bracket-view]").forEach((button)=>button.addEventListener("click",()=>{
     state.bracketViews[state.tab]=button.dataset.bracketView;
     renderTournament();
@@ -1433,14 +1582,40 @@ function renderTournament() {
     printTournament(tournament,button.dataset.printBracket,"bracket")));
   const bracketViewport=document.querySelector("[data-bracket-viewport]");
   if(bracketViewport)enableBracketDrag(bracketViewport);
-  document.querySelectorAll("[data-result]").forEach((button)=>button.addEventListener("click",()=>{state.editingMatch=state.editingMatch===button.dataset.result?null:button.dataset.result;renderTournament();}));
+  document.querySelectorAll("[data-result]").forEach((button)=>button.addEventListener("click",()=>{state.editingMatch=state.editingMatch===button.dataset.result?null:button.dataset.result;state.editingUmpire=null;renderTournament();}));
   document.querySelectorAll("[data-cancel-result]").forEach((button)=>button.addEventListener("click",()=>{state.editingMatch=null;renderTournament();}));
   document.querySelectorAll("[data-score-form]").forEach((form)=>form.addEventListener("submit",(event)=>saveScore(event,form)));
+  document.querySelectorAll("[data-edit-umpire]").forEach((button)=>button.addEventListener("click",()=>{
+    state.editingUmpire=state.editingUmpire===button.dataset.editUmpire?null:button.dataset.editUmpire;
+    state.editingMatch=null;
+    renderTournament();
+  }));
+  document.querySelectorAll("[data-cancel-umpire]").forEach((button)=>button.addEventListener("click",()=>{state.editingUmpire=null;renderTournament();}));
+  let savingMatchChanges=false;
+  const saveMatchChange=async(change,message)=>{
+    if(savingMatchChanges)return toast("Espera a que se guarden los cambios.");
+    savingMatchChanges=true;
+    try {
+      const updated=JSON.parse(JSON.stringify(state.tournament));
+      if(change(updated)===false)return;
+      state.editingUmpire=null;
+      await saveCurrent(updated);
+      toast(message);
+    } catch(error) { toast(error.message); }
+    finally { savingMatchChanges=false; }
+  };
+  document.querySelectorAll("[data-umpire-form]").forEach((form)=>form.addEventListener("submit",(event)=>{
+    event.preventDefault();
+    saveMatchChange((updated)=>setMatchUmpire(updated,form.dataset.umpireForm,form.elements.umpire.value),"Árbitro actualizado.");
+  }));
+  document.querySelectorAll("[data-match-list]").forEach((list)=>enableMatchDrag(list,(matchId,targetId,after)=>
+    saveMatchChange((updated)=>moveMatch(updated,matchId,targetId,after),"Orden de partidos actualizado.")));
   document.querySelectorAll("[data-swap-bracket]").forEach((form)=>form.addEventListener("submit",async(event)=>{
     event.preventDefault();
     try {
       swapBracketPlayers(tournament,form.dataset.swapBracket,Number(form.elements.first.value),Number(form.elements.second.value));
       state.editingMatch=null;
+      state.editingUmpire=null;
       await saveCurrent();
       toast("Enfrentamientos actualizados.");
     } catch(error) { toast(error.message); }
@@ -1511,6 +1686,7 @@ async function saveScore(event,form) {
         !(item.stage===match.stage&&item.round>match.round)&&
         !(match.stage==="main"&&state.tournament.settings.mode==="knockout"&&item.stage==="consolation")&&
         !(item.stage==="placement"&&affectedPlacementStages.includes(item.placementFor)));
+      pruneMatchOrders(state.tournament);
       state.tournament.placementPools=(state.tournament.placementPools||[])
         .filter((pool)=>!affectedPlacementStages.includes(pool.stage));
       state.tournament.placementGeneratedFor=(state.tournament.placementGeneratedFor||[])
@@ -1557,6 +1733,7 @@ async function openTournament(tournamentId) {
     state.tournament=migrateLegacyTournament(await api(`/api/tournaments/${tournamentId}`));
     state.tab=state.tournament.settings.mode==="groups"?"groups":"main";
     state.editingMatch=null;
+    state.editingUmpire=null;
     renderTournament();
   }catch(error){toast(error.message);}
 }
