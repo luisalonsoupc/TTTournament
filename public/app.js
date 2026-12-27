@@ -279,6 +279,9 @@ function seedSlotOrder(size) {
 }
 
 function groupAwareBracketSlots(tournament, entries, stage) {
+  if (entries.every((entry) => Number.isInteger(entry.place))) {
+    return rankedGroupBracketSlots(tournament, entries);
+  }
   const size = 2 ** Math.ceil(Math.log2(Math.max(2, entries.length)));
   const sourceGroups = new Map();
   for (const group of tournament.groups) {
@@ -438,6 +441,89 @@ function groupAwareBracketSlots(tournament, entries, stage) {
   return slots;
 }
 
+function rankedGroupBracketSlots(tournament, entries) {
+  const size = 2 ** Math.ceil(Math.log2(Math.max(2, entries.length)));
+  const byeCount = size - entries.length;
+  const byes = entries.slice(0, byeCount);
+  const playing = entries.slice(byeCount);
+  const half = playing.length / 2;
+  const stronger = playing.slice(0, half);
+  const weaker = playing.slice(half).reverse();
+  const groupOf = new Map(tournament.groups.flatMap((group) => group.playerIds.map((playerId) => [playerId, group.id])));
+  const maxPlace = Math.max(...entries.map((entry) => entry.place));
+  const minPlace = Math.min(...entries.map((entry) => entry.place));
+  const conflictCost = (maxPlace - minPlace + 1) * 1000 * half + half + 1;
+  const cost = stronger.map((one) => weaker.map((two) => {
+    const sameGroup = groupOf.get(one.playerId) === groupOf.get(two.playerId);
+    const seedOne = playerById(tournament, one.playerId).seed;
+    const seedTwo = playerById(tournament, two.playerId).seed;
+    return (sameGroup ? conflictCost : 0) +
+      Math.abs(one.place + two.place - minPlace - maxPlace) * 1000 +
+      (seedOne && seedTwo && Math.abs(seedOne - seedTwo) === 1 ? 1 : 0);
+  }));
+  // Minimum-cost bipartite assignment: rank halves maximize total ranking distance.
+  const u = Array(half + 1).fill(0), v = Array(half + 1).fill(0);
+  const assigned = Array(half + 1).fill(0), previous = Array(half + 1).fill(0);
+  for (let row = 1; row <= half; row++) {
+    assigned[0] = row;
+    let column = 0;
+    const min = Array(half + 1).fill(Infinity), used = Array(half + 1).fill(false);
+    do {
+      used[column] = true;
+      const current = assigned[column];
+      let delta = Infinity, next = 0;
+      for (let candidate = 1; candidate <= half; candidate++) {
+        if (used[candidate]) continue;
+        const value = cost[current - 1][candidate - 1] - u[current] - v[candidate];
+        if (value < min[candidate]) { min[candidate] = value; previous[candidate] = column; }
+        if (min[candidate] < delta) { delta = min[candidate]; next = candidate; }
+      }
+      for (let candidate = 0; candidate <= half; candidate++) {
+        if (used[candidate]) { u[assigned[candidate]] += delta; v[candidate] -= delta; }
+        else min[candidate] -= delta;
+      }
+      column = next;
+    } while (assigned[column]);
+    do {
+      const next = previous[column];
+      assigned[column] = assigned[next];
+      column = next;
+    } while (column);
+  }
+  const opponents = Array(half);
+  for (let column = 1; column <= half; column++) opponents[assigned[column] - 1] = weaker[column - 1].playerId;
+  const slots = Array(size).fill(null);
+  const order = seedSlotOrder(size);
+  [...byes, ...stronger].forEach((entry, index) => {
+    const slot = order[index] - 1;
+    slots[slot] = entry.playerId;
+    if (index >= byeCount) slots[slot ^ 1] = opponents[index - byeCount];
+  });
+  const protectedMatches = new Set(order.slice(0, 2).map((slot) => Math.floor((slot - 1) / 2)));
+  for (;;) {
+    let best = null, bestChange = 0;
+    for (let one = 0; one < size / 2; one++) {
+      if (protectedMatches.has(one)) continue;
+      for (let two = one + 1; two < size / 2; two++) {
+        if (protectedMatches.has(two)) continue;
+        let change = 0;
+        for (const [from, to] of [[one * 2, two * 2], [one * 2 + 1, two * 2 + 1], [two * 2, one * 2], [two * 2 + 1, one * 2 + 1]]) {
+          if (!slots[from]) continue;
+          for (let index = 0; index < size; index++) {
+            if (Math.floor(index / 2) === one || Math.floor(index / 2) === two || !slots[index] ||
+              groupOf.get(slots[from]) !== groupOf.get(slots[index])) continue;
+            change += Math.ceil(Math.log2((to ^ index) + 1)) - Math.ceil(Math.log2((from ^ index) + 1));
+          }
+        }
+        if (change > bestChange) { best = [one, two]; bestChange = change; }
+      }
+    }
+    if (!best) break;
+    for (let side = 0; side < 2; side++) [slots[best[0] * 2 + side], slots[best[1] * 2 + side]] = [slots[best[1] * 2 + side], slots[best[0] * 2 + side]];
+  }
+  return slots;
+}
+
 function seedSort(tournament, playerIds) {
   const seeded = playerIds.filter((playerId) => playerById(tournament, playerId).seed)
     .sort((a, b) => playerById(tournament, a).seed - playerById(tournament, b).seed);
@@ -529,16 +615,31 @@ function addKnockoutFromGroups(tournament) {
   const groupRankings = tournament.groups.map((group) => standings(tournament, group));
   const mainRows = selectMainQualifiers(tournament, groupRankings, tournament.settings.mainQualifiers);
   const mainIds = new Set(mainRows.map((row) => row.playerId));
-  const mainEntries = mainRows.map((row) => ({ playerId: row.playerId }));
-  const consolationEntries = tournament.players.filter((player) => !mainIds.has(player.id)).map((player) => ({ playerId: player.id }));
+  const places = new Map(groupRankings.flatMap((rows) => rows.map((row, index) => [row.playerId, index + 1])));
+  const rankedRows = selectMainQualifiers(tournament, groupRankings, tournament.players.length);
+  const toEntry = (row) => ({ playerId: row.playerId, place: places.get(row.playerId) });
+  const mainEntries = mainRows.map(toEntry);
+  const consolationEntries = rankedRows.filter((row) => !mainIds.has(row.playerId)).map(toEntry);
   const mainSlots = mainEntries.length > 1 ? groupAwareBracketSlots(tournament, mainEntries, "Open A") : null;
   const consolationSlots = tournament.settings.consolation && consolationEntries.length
     ? groupAwareBracketSlots(tournament, consolationEntries, "Open B") : null;
   const mainMatches = mainEntries.length > 1 ? makeRoundMatches(mainEntries, "main", 1, [], mainSlots) : [];
   const consolationMatches = consolationSlots
     ? makeRoundMatches(consolationEntries, "consolation", 1, [], consolationSlots) : [];
+  if (mainEntries.length === 1) tournament.winnerId=mainEntries[0].playerId;
+  tournament.matches.push(...mainMatches, ...consolationMatches);
+  updateDrawWarnings(tournament);
+  tournament.consolationGenerated=true;
+  tournament.mainGenerated = true;
+  generatePlacementMatches(tournament, "main");
+  if(tournament.settings.consolation)generatePlacementMatches(tournament, "consolation");
+  return tournament.drawWarnings;
+}
+
+function updateDrawWarnings(tournament, manuallyEdited=false) {
   const drawWarnings=[];
-  for(const [stage,matches] of [["main",mainMatches],["consolation",consolationMatches]]) {
+  for(const stage of ["main","consolation"]) {
+    const matches=tournament.matches.filter((match)=>match.stage===stage&&match.round===1);
     const conflictingGroups=new Set(matches.filter((match)=>match.player1Id&&match.player2Id)
       .map((match)=>{
         const one=tournament.groups.find((group)=>group.playerIds.includes(match.player1Id));
@@ -547,17 +648,47 @@ function addKnockoutFromGroups(tournament) {
       }).filter(Boolean));
     if(conflictingGroups.size) {
       const label=stage==="main"?"Open A":"Open B";
-      drawWarnings.push(`${label}: no fue posible evitar un cruce en primera eliminatoria entre jugadores de ${[...conflictingGroups].join(", ")}; el cuadro se generó igualmente.`);
+      const groups=[...conflictingGroups].join(", ");
+      drawWarnings.push(manuallyEdited
+        ?`${label}: hay un cruce en primera eliminatoria entre jugadores de ${groups}.`
+        :`${label}: no fue posible evitar un cruce en primera eliminatoria entre jugadores de ${groups}; el cuadro se generó igualmente.`);
     }
   }
-  if (mainEntries.length === 1) tournament.winnerId=mainEntries[0].playerId;
-  tournament.matches.push(...mainMatches, ...consolationMatches);
   tournament.drawWarnings=drawWarnings;
-  tournament.consolationGenerated=true;
-  tournament.mainGenerated = true;
-  generatePlacementMatches(tournament, "main");
-  if(tournament.settings.consolation)generatePlacementMatches(tournament, "consolation");
-  return drawWarnings;
+}
+
+function canEditBracketPlayers(tournament, stage) {
+  return ["main","consolation"].includes(stage) &&
+    !tournament.matches.some((match)=>match.stage!=="group"&&match.sets.length) &&
+    tournament.matches.filter((match)=>match.stage===stage&&match.round===1).length > 1;
+}
+
+function swapBracketPlayers(tournament, stage, firstIndex, secondIndex) {
+  if(!canEditBracketPlayers(tournament,stage)) throw new Error("Ya no se pueden modificar los enfrentamientos.");
+  const matches=tournament.matches.filter((match)=>match.stage===stage&&match.round===1).sort((a,b)=>a.slot-b.slot);
+  const slots=matches.flatMap((match)=>[{match,key:"player1Id"},{match,key:"player2Id"}]);
+  if(!Number.isInteger(firstIndex)||!Number.isInteger(secondIndex)||!slots[firstIndex]||!slots[secondIndex]||firstIndex===secondIndex) {
+    throw new Error("Selecciona dos plazas diferentes del cuadro.");
+  }
+  const first=slots[firstIndex],second=slots[secondIndex];
+  const one=first.match[first.key],two=second.match[second.key];
+  if(first.match!==second.match&&(!one||!two)) {
+    const losing=one?first:second;
+    const otherKey=losing.key==="player1Id"?"player2Id":"player1Id";
+    if(!losing.match[otherKey]) throw new Error("No se pueden dejar dos BYEs en el mismo partido.");
+  }
+  first.match[first.key]=two;
+  second.match[second.key]=one;
+  const entrants=slots.map(({match,key})=>match[key]).filter(Boolean);
+  for(const match of new Set([first.match,second.match])) {
+    match.bye=!match.player1Id||!match.player2Id;
+    match.status=match.bye?"completed":"pending";
+    match.winnerId=match.bye?match.player1Id||match.player2Id:null;
+    match.loserId=null;
+    const eligible=entrants.filter((playerId)=>playerId!==match.player1Id&&playerId!==match.player2Id);
+    match.umpireId=match.bye?null:eligible[Math.floor(Math.random()*eligible.length)]||null;
+  }
+  if(tournament.settings.mode==="groups") updateDrawWarnings(tournament,true);
 }
 
 function generatePlacementMatches(tournament, stage) {
@@ -970,6 +1101,13 @@ function renderKnockout(tournament,stage) {
   const totalRounds=firstRoundCount?Math.log2(firstRoundCount)+1:rounds.length;
   const entrantCount=new Set(matches.filter((match)=>match.round===1).flatMap((match)=>[match.player1Id,match.player2Id]).filter(Boolean)).size;
   const view=state.bracketViews[stage]||"list";
+  const firstRound=matches.filter((match)=>match.round===1).sort((a,b)=>a.slot-b.slot);
+  const options=(selected)=>firstRound.flatMap((match,matchIndex)=>[match.player1Id,match.player2Id].map((playerId,index)=>{
+    const value=matchIndex*2+index;
+    return `<option value="${value}"${value===selected?" selected":""}>Partido ${match.slot} · ${escapeHtml(playerId?playerName(tournament,playerId):"BYE")}</option>`;
+  })).join("");
+  const playerEditor=canEditBracketPlayers(tournament,stage)
+    ?`<form class="bracket-controls" data-swap-bracket="${stage}"><div><strong>Editar enfrentamientos</strong><p>Intercambia dos plazas, incluidos los BYEs.</p></div><div class="field"><label>Primera plaza<select name="first">${options(0)}</select></label></div><div class="field"><label>Segunda plaza<select name="second">${options(2)}</select></label></div><button class="button button-outline" type="submit">Intercambiar</button></form>`:"";
   const controls=`<div class="bracket-view-controls"><button class="button ${view==="list"?"button-lime":"button-outline"}" data-bracket-view="list">Lista</button><button class="button ${view==="tree"?"button-lime":"button-outline"}" data-bracket-view="tree">Cuadro esquemático</button></div>
     <div class="print-controls"><button class="button button-outline" data-print-pending="${stage}">Imprimir partidos pendientes</button><button class="button button-outline" data-print-all="${stage}">Imprimir todos los partidos</button><button class="button button-outline" data-print-bracket="${stage}">Imprimir cuadro esquemático</button></div>`;
   const content=view==="tree"?renderBracketTree(tournament,stage,matches,totalRounds):rounds.map((round)=>{
@@ -977,7 +1115,7 @@ function renderKnockout(tournament,stage) {
     const label=eliminationRoundLabel(round,totalRounds);
     return `<h3 class="round-title">${label}</h3>${renderMatchList(tournament,matchesInRound)}`;
   }).join("");
-  return `${drawWarnings}${champion}<div class="bracket-summary"><h2>${stage==="main"?"Open A":"Open B"}</h2><span>${entrantCount} jugadores</span></div>${controls}${content}${placementContent}`;
+  return `${drawWarnings}${champion}<div class="bracket-summary"><h2>${stage==="main"?"Open A":"Open B"}</h2><span>${entrantCount} jugadores</span></div>${playerEditor}${controls}${content}${placementContent}`;
 }
 
 function renderDrawWarnings(tournament,stage=null) {
@@ -1233,6 +1371,15 @@ function renderTournament() {
   document.querySelectorAll("[data-result]").forEach((button)=>button.addEventListener("click",()=>{state.editingMatch=state.editingMatch===button.dataset.result?null:button.dataset.result;renderTournament();}));
   document.querySelectorAll("[data-cancel-result]").forEach((button)=>button.addEventListener("click",()=>{state.editingMatch=null;renderTournament();}));
   document.querySelectorAll("[data-score-form]").forEach((form)=>form.addEventListener("submit",(event)=>saveScore(event,form)));
+  document.querySelectorAll("[data-swap-bracket]").forEach((form)=>form.addEventListener("submit",async(event)=>{
+    event.preventDefault();
+    try {
+      swapBracketPlayers(tournament,form.dataset.swapBracket,Number(form.elements.first.value),Number(form.elements.second.value));
+      state.editingMatch=null;
+      await saveCurrent();
+      toast("Enfrentamientos actualizados.");
+    } catch(error) { toast(error.message); }
+  }));
   document.querySelector("#generateBrackets")?.addEventListener("click",async()=>{
     if(!window.confirm("Se han completado todos los grupos. ¿Quieres generar ahora los cuadros?"))return;
     try {
