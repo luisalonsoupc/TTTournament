@@ -15,7 +15,7 @@ const context = {
   Math, Set, Map, Date, state: { editingMatch: null },
 };
 vm.createContext(context);
-vm.runInContext(`${functions}; this.createTournament=createTournament; this.standings=standings; this.selectMainQualifiers=selectMainQualifiers; this.setWinner=setWinner; this.addKnockoutFromGroups=addKnockoutFromGroups; this.advanceBracket=advanceBracket; this.maybeCreateNoGroupsConsolation=maybeCreateNoGroupsConsolation; this.canEditMatchResult=canEditMatchResult; this.updateTournamentStatus=updateTournamentStatus; this.makeRoundMatches=makeRoundMatches; this.groupAwareBracketSlots=groupAwareBracketSlots; this.canEditBracketPlayers=canEditBracketPlayers; this.swapBracketPlayers=swapBracketPlayers;`, context);
+vm.runInContext(`${functions}; this.createTournament=createTournament; this.standings=standings; this.selectMainQualifiers=selectMainQualifiers; this.setWinner=setWinner; this.addKnockoutFromGroups=addKnockoutFromGroups; this.advanceBracket=advanceBracket; this.maybeCreateNoGroupsConsolation=maybeCreateNoGroupsConsolation; this.canEditMatchResult=canEditMatchResult; this.updateTournamentStatus=updateTournamentStatus; this.makeRoundMatches=makeRoundMatches; this.groupAwareBracketSlots=groupAwareBracketSlots; this.canEditBracketPlayers=canEditBracketPlayers; this.swapBracketPlayers=swapBracketPlayers; this.deleteMatchResult=deleteMatchResult; this.planResultDeletion=planResultDeletion; this.rebuildMainFirstMatchHistory=rebuildMainFirstMatchHistory; this.resetGeneratedBrackets=resetGeneratedBrackets;`, context);
 const groupScheduler = source.slice(source.indexOf("function orderedGroupMatches"), source.indexOf("function orderedMatches"));
 vm.runInContext(`${groupScheduler}; this.orderedGroupMatches=orderedGroupMatches;`, context);
 const matchRendering = source.slice(source.indexOf("function orderedMatches"), source.indexOf("function renderGroups"));
@@ -26,6 +26,54 @@ const bracketTree = source.slice(source.indexOf("function renderBracketTree"), s
 vm.runInContext(`${bracketTree}; this.renderBracketTree=renderBracketTree; this.renderPrintMatches=renderPrintMatches;`, context);
 const classificationFunctions = source.slice(source.indexOf("function finalStageRanking"), source.indexOf("function renderBracketTree"));
 vm.runInContext(`${classificationFunctions}; this.finalStageRanking=finalStageRanking; this.renderFinalClassification=renderFinalClassification;`, context);
+const groupRendering = source.slice(source.indexOf("function renderGroups"), source.indexOf("function eliminationRoundLabel"));
+const drawWarnings = source.slice(source.indexOf("function renderDrawWarnings"), source.indexOf("function renderPlacementMatches"));
+const saveScoreFunction = source.slice(source.indexOf("async function saveScore"), source.indexOf("async function openTournament"));
+vm.runInContext(`${groupRendering}; ${drawWarnings}; ${saveScoreFunction}; this.renderGroups=renderGroups; this.saveScore=saveScore;`, context);
+
+test("permite recuperar una copia desde la pantalla inicial y muestra errores", async () => {
+  const elements = Object.fromEntries(["#newTournament", "#restoreTournament", "#backupFile"].map((selector) => [selector, {
+    listeners: {}, addEventListener(event, callback) { this.listeners[event] = callback; },
+  }]));
+  const input = elements["#backupFile"];
+  let clicked = false, saved = null, opened = null, message = "";
+  input.click = () => { clicked = true; };
+  const homeContext = {
+    app: {}, homeButton: { classList: { add() {} } },
+    document: { querySelector: (selector) => elements[selector], querySelectorAll: () => [] },
+    renderSetup() {}, api: async (url, options) => {
+      assert.equal(url, "/api/tournaments");
+      assert.equal(options.method, "POST");
+      saved = JSON.parse(options.body);
+      return { id: "nueva-copia" };
+    }, openTournament: async (id) => { opened = id; }, toast: (text) => { message = text; },
+  };
+  vm.createContext(homeContext);
+  const validation = source.slice(source.indexOf("function validateBackup"), source.indexOf("async function saveTournamentBackup"));
+  const restore = source.slice(source.indexOf("async function restoreTournamentBackup"), source.indexOf("function shuffle"));
+  const homeFunctions = source.slice(source.indexOf("function bindRestoreTournament"), source.indexOf("function renderSetup"));
+  vm.runInContext(`${validation}; ${restore}; ${homeFunctions}; this.renderHome=renderHome;`, homeContext);
+  homeContext.renderHome([]);
+  assert.match(homeContext.app.innerHTML, /Recuperar torneo/);
+  assert.match(homeContext.app.innerHTML, /Crear torneo/);
+  elements["#restoreTournament"].listeners.click();
+  assert.equal(clicked, true);
+  const tournament = { id: "original", name: "Copia", players: [
+    { id: "a", name: "Ana" }, { id: "b", name: "Bea" },
+  ], groups: [], matches: [{ id: "m", stage: "main", player1Id: "a", player2Id: "b",
+    status: "completed", winnerId: "a", loserId: "b", sets: [[11, 5]] }],
+  settings: { mode: "knockout", bestOf: 1 } };
+  const backup = JSON.stringify({ format: "tt-minitorneo-backup", version: 2, tournament });
+  input.files = [{ name: "torneo.json", size: backup.length, text: async () => backup }]; input.value = "torneo.json";
+  await input.listeners.change();
+  assert.deepEqual(saved, tournament);
+  assert.equal(opened, "nueva-copia");
+  assert.equal(input.value, "");
+  input.files = [{ size: 3, text: async () => "bad" }]; input.value = "invalido.json";
+  await input.listeners.change();
+  assert.equal(message, "El archivo no contiene un JSON válido.");
+  assert.equal(input.value, "");
+});
 
 test("distribuye seeds consecutivos en grupos diferentes", () => {
   const players = Array.from({ length: 8 }, (_, index) => ({ name: `Jugador ${index + 1}`, seed: index + 1 }));
@@ -216,6 +264,161 @@ function rankedGroupTournament(groupSize, mainQualifiers) {
   return tournament;
 }
 
+test("al guardar los sets vacíos se borra el resultado y se vuelve a permitir deshacer los cuadros", async () => {
+  const tournament = rankedGroupTournament(3, 8);
+  const main = tournament.matches.find((match) => match.stage === "main" && !match.bye);
+  const consolation = tournament.matches.find((match) => match.stage === "consolation" && !match.bye);
+  for (const match of [main, consolation]) Object.assign(match, {
+    status: "completed", sets: [[11, 5]], winnerId: match.player1Id, loserId: match.player2Id,
+  });
+  let saved = 0, message = "";
+  context.state.tournament = tournament;
+  context.state.editingMatch = main.id;
+  context.api = async (_url, options) => { saved++; return JSON.parse(options.body); };
+  context.renderTournament = () => {};
+  context.toast = (text) => { message = text; };
+  context.window = { confirm: () => true };
+  const form = (match) => ({ dataset: { scoreForm: match.id }, querySelectorAll: () => [{ value: "" }, { value: "" }] });
+  const event = { preventDefault() {} };
+  assert.match(context.matchCard(tournament, main, null, true), /deja todos los sets vacíos y guarda/);
+  await context.saveScore(event, { dataset: { scoreForm: main.id }, querySelectorAll: () => [{ value: "11" }, { value: "" }] });
+  assert.equal(saved, 0);
+  assert.equal(message, "Completa los dos marcadores del set.");
+  assert.doesNotMatch(context.renderGroups(tournament), /id="undoBrackets"/);
+  await context.saveScore(event, form(main));
+  assert.equal(saved, 1);
+  assert.equal(message, "Resultado borrado.");
+  assert.equal(context.state.tournament.matches.find((match) => match.id === main.id).status, "pending");
+  assert.doesNotMatch(context.renderGroups(context.state.tournament), /id="undoBrackets"/);
+  const currentConsolation = context.state.tournament.matches.find((match) => match.id === consolation.id);
+  await context.saveScore(event, form(currentConsolation));
+  const result = context.state.tournament;
+  assert.equal(saved, 2);
+  assert.match(context.renderGroups(result), /id="undoBrackets"/);
+  assert.equal(result.matches.filter((match) => match.stage === "group" && match.sets.length).length, 12);
+  assert.equal(result.matches.filter((match) => match.bye).every((match) => match.status === "completed" && match.winnerId), true);
+  context.resetGeneratedBrackets(result);
+  assert.match(context.renderGroups(result), /id="generateBrackets"/);
+});
+
+test("borrar un resultado anterior avisa de las rondas dependientes y conserva el otro Open de grupos", async () => {
+  const tournament = rankedGroupTournament(4, 8);
+  const main = tournament.matches.filter((match) => match.stage === "main" && match.round === 1);
+  for (const match of main) Object.assign(match, {
+    status: "completed", sets: [[11, 5]], winnerId: match.player1Id, loserId: match.player2Id,
+  });
+  context.advanceBracket(tournament, "main", 1);
+  const later = tournament.matches.find((match) => match.stage === "main" && match.round === 2);
+  Object.assign(later, { status: "completed", sets: [[11, 6]], winnerId: later.player1Id, loserId: later.player2Id });
+  const other = tournament.matches.find((match) => match.stage === "consolation");
+  Object.assign(other, { status: "completed", sets: [[11, 7]], winnerId: other.player1Id, loserId: other.player2Id });
+  assert.equal(context.canEditMatchResult(tournament, main[0]), false);
+  assert.match(context.matchCard(tournament, main[0], null, false), /Editar resultado/);
+  let warning = "", calls = 0;
+  context.state.tournament = tournament;
+  context.api = async (_url, options) => { calls++; return JSON.parse(options.body); };
+  context.renderTournament = () => {};
+  context.toast = () => {};
+  context.window = { confirm: (text) => { warning = text; return false; } };
+  const form = { dataset: { scoreForm: main[0].id }, querySelectorAll: () => [{ value: "" }, { value: "" }] };
+  await context.saveScore({ preventDefault() {} }, form);
+  assert.match(warning, /incluido 1 resultado/);
+  assert.equal(calls, 0);
+  assert.equal(main[0].status, "completed");
+  context.window.confirm = () => true;
+  await context.saveScore({ preventDefault() {} }, form);
+  assert.equal(calls, 1);
+  assert.equal(context.state.tournament.matches.some((match) => match.id === later.id), false);
+  assert.deepEqual(context.state.tournament.matches.find((match) => match.id === other.id).sets, [[11, 7]]);
+});
+
+test("borrar un resultado de grupos elimina los cuadros dependientes y recalcula la clasificación", () => {
+  const tournament = rankedGroupTournament(3, 8);
+  const match = tournament.matches.find((item) => item.stage === "group");
+  const group = tournament.groups.find((item) => item.id === match.groupId);
+  const before = context.standings(tournament, group).find((row) => row.playerId === match.player1Id).played;
+  const opening = tournament.matches.find((item) => item.stage === "main" && !item.bye);
+  Object.assign(opening, { status: "completed", sets: [[11, 4]], winnerId: opening.player1Id, loserId: opening.player2Id });
+  assert.equal(context.planResultDeletion(tournament, match).removedMatches.some((item) => item.id === opening.id), true);
+  context.deleteMatchResult(tournament, match);
+  assert.equal(tournament.mainGenerated, false);
+  assert.equal(tournament.matches.every((item) => item.stage === "group"), true);
+  assert.equal(match.status, "pending");
+  assert.equal(context.standings(tournament, group).find((row) => row.playerId === match.player1Id).played, before - 1);
+});
+
+test("borrar un resultado por puestos conserva su liguilla y reabre el torneo", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 8 }, (_, index) => ({
+    id: `p${index}`, name: `Jugador ${index}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: false, placementMatches: true } });
+  for (let round = 1; round <= 3; round++) {
+    for (const match of tournament.matches.filter((item) => item.stage === "main" && item.round === round)) {
+      Object.assign(match, { status: "completed", sets: [[11, 5]], winnerId: match.player1Id, loserId: match.player2Id });
+    }
+    context.advanceBracket(tournament, "main", round);
+  }
+  const placements = tournament.matches.filter((match) => match.stage === "placement");
+  for (const match of placements) Object.assign(match, {
+    status: "completed", sets: [[11, 5]], winnerId: match.player1Id, loserId: match.player2Id,
+  });
+  context.updateTournamentStatus(tournament);
+  assert.equal(tournament.status, "completed");
+  const pools = tournament.placementPools.length;
+  context.deleteMatchResult(tournament, placements[0]);
+  assert.equal(tournament.status, "in_progress");
+  assert.equal(placements[0].status, "pending");
+  assert.equal(tournament.placementPools.length, pools);
+  assert.equal(tournament.matches.filter((match) => match.stage === "placement").length, placements.length);
+  assert.equal(placements[1].status, "completed");
+});
+
+test("un fallo al guardar no borra el resultado en el estado local", async () => {
+  const tournament = rankedGroupTournament(3, 8);
+  const match = tournament.matches.find((item) => item.stage === "main" && !item.bye);
+  Object.assign(match, { status: "completed", sets: [[11, 5]], winnerId: match.player1Id, loserId: match.player2Id });
+  let message = "";
+  context.state.tournament = tournament;
+  context.api = async () => { throw new Error("Error de guardado"); };
+  context.toast = (text) => { message = text; };
+  context.window = { confirm: () => true };
+  await context.saveScore({ preventDefault() {} }, {
+    dataset: { scoreForm: match.id }, querySelectorAll: () => [{ value: "" }, { value: "" }],
+  });
+  assert.equal(match.status, "completed");
+  assert.deepEqual(match.sets, [[11, 5]]);
+  assert.equal(message, "Error de guardado");
+});
+
+test("al borrar en eliminatorias directas solo se reinicia Open B cuando cambian sus participantes", () => {
+  const tournament = context.createTournament({ name: "Prueba", players: Array.from({ length: 4 }, (_, index) => ({
+    id: `p${index}`, name: `Jugador ${index}`, seed: index + 1,
+  })), settings: { bestOf: 1, mode: "knockout", consolation: true, placementMatches: true } });
+  const opening = tournament.matches.filter((match) => match.stage === "main");
+  for (const match of opening) Object.assign(match, {
+    status: "completed", sets: [[11, 5]], winnerId: match.player1Id, loserId: match.player2Id,
+  });
+  context.rebuildMainFirstMatchHistory(tournament);
+  context.advanceBracket(tournament, "main", 1);
+  context.maybeCreateNoGroupsConsolation(tournament);
+  const consolation = tournament.matches.find((match) => match.stage === "consolation");
+  Object.assign(consolation, { status: "completed", sets: [[11, 8]], winnerId: consolation.player1Id, loserId: consolation.player2Id });
+  context.advanceBracket(tournament, "consolation", 1);
+  const final = tournament.matches.find((match) => match.stage === "main" && match.round === 2);
+  Object.assign(final, { status: "completed", sets: [[11, 9]], winnerId: final.player1Id, loserId: final.player2Id });
+  context.advanceBracket(tournament, "main", 2);
+  const earlier = JSON.parse(JSON.stringify(tournament));
+  context.deleteMatchResult(tournament, final);
+  assert.equal(tournament.winnerId, null);
+  assert.equal(tournament.consolationGenerated, true);
+  assert.deepEqual(consolation.sets, [[11, 8]]);
+  const earlierMatch = earlier.matches.find((match) => match.id === opening[0].id);
+  assert.equal(context.planResultDeletion(earlier, earlierMatch).removedMatches.some((match) => match.id === consolation.id), true);
+  context.deleteMatchResult(earlier, earlierMatch);
+  assert.equal(earlier.consolationGenerated, false);
+  assert.equal(earlier.matches.some((match) => match.stage === "consolation"), false);
+  assert.equal(earlier.matches.some((match) => match.stage === "main" && match.round > 1), false);
+});
+
 test("asigna los BYEs a los mejores clasificados de cada Open, no a los mejores seeds", () => {
   const tournament = rankedGroupTournament(6, 12);
   for (const [stage, bestPlace, otherPlaces] of [["main", 1, [2, 3]], ["consolation", 4, [5, 6]]]) {
@@ -238,6 +441,35 @@ test("enfrenta posiciones extremas en ambos Opens cuando es posible", () => {
       assert.equal(one[1] + two[1], sum);
     }
   }
+});
+
+test("un nuevo sorteo puede cambiar cruces equivalentes sin alterar las reglas de clasificación", () => {
+  const players = [], groups = [], entries = [];
+  for (let group = 0; group < 4; group++) {
+    const playerIds = [1, 2].map((place) => `${group}-${place}`);
+    groups.push({ id: String(group), name: `Grupo ${group}`, playerIds });
+    for (const id of playerIds) players.push({ id, name: id, seed: null });
+  }
+  for (let place = 1; place <= 2; place++) {
+    for (let group = 0; group < 4; group++) entries.push({ playerId: `${group}-${place}`, place });
+  }
+  const tournament = { players, groups };
+  const originalMath = context.Math;
+  const draw = (random) => {
+    context.Math = Object.create(Math);
+    context.Math.random = () => random;
+    const slots = context.groupAwareBracketSlots(tournament, entries, "Open A");
+    const pairs = [];
+    for (let index = 0; index < slots.length; index += 2) {
+      const pair = [slots[index], slots[index + 1]].sort();
+      assert.notEqual(pair[0].split("-")[0], pair[1].split("-")[0]);
+      assert.equal(Number(pair[0].split("-")[1]) + Number(pair[1].split("-")[1]), 3);
+      pairs.push(pair.join(":"));
+    }
+    return pairs.sort().join(",");
+  };
+  try { assert.ok(new Set([0, 0.26, 0.51, 0.76, 0.999].map(draw)).size > 1); }
+  finally { context.Math = originalMath; }
 });
 
 test("intercambia jugadores y BYEs sin perder participantes y bloquea cambios tras cualquier resultado", () => {

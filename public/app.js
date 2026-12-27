@@ -448,7 +448,7 @@ function rankedGroupBracketSlots(tournament, entries) {
   const playing = entries.slice(byeCount);
   const half = playing.length / 2;
   const stronger = playing.slice(0, half);
-  const weaker = playing.slice(half).reverse();
+  const weaker = shuffle(playing.slice(half));
   const groupOf = new Map(tournament.groups.flatMap((group) => group.playerIds.map((playerId) => [playerId, group.id])));
   const maxPlace = Math.max(...entries.map((entry) => entry.place));
   const minPlace = Math.min(...entries.map((entry) => entry.place));
@@ -800,6 +800,64 @@ function canEditMatchResult(tournament, match) {
   return match.round === lastPlayedRound;
 }
 
+function resetGeneratedBrackets(tournament) {
+  tournament.matches=tournament.matches.filter((match)=>match.stage==="group");
+  tournament.mainGenerated=false;
+  tournament.consolationGenerated=false;
+  tournament.placementPools=[];
+  tournament.placementGeneratedFor=[];
+  tournament.winnerId=null;
+  delete tournament.drawWarnings;
+  delete tournament.mainPlayedPlayerIds;
+  delete tournament.mainFirstLosers;
+}
+
+function planResultDeletion(tournament, match) {
+  if (!tournament.matches.includes(match) || match.status!=="completed" || !match.sets.length || match.bye) {
+    throw new Error("Este resultado no se puede borrar.");
+  }
+  if (match.stage==="group") {
+    const resetBrackets=Boolean(tournament.mainGenerated);
+    return { resetBrackets, removedMatches:resetBrackets?tournament.matches.filter((item)=>item.stage!=="group"):[] };
+  }
+  if (match.stage==="placement") return { removedMatches:[] };
+  const later=tournament.matches.filter((item)=>item.stage===match.stage&&item.round>match.round);
+  let resetConsolation=false;
+  if (match.stage==="main"&&tournament.settings.mode==="knockout"&&tournament.consolationGenerated) {
+    const before={...tournament};
+    const after={...tournament,matches:tournament.matches.filter((item)=>item!==match&&!later.includes(item))};
+    rebuildMainFirstMatchHistory(before);
+    rebuildMainFirstMatchHistory(after);
+    const previousLosers=new Set(before.mainFirstLosers);
+    resetConsolation=after.mainPlayedPlayerIds.length!==tournament.players.length ||
+      after.mainFirstLosers.length!==previousLosers.size ||
+      after.mainFirstLosers.some((playerId)=>!previousLosers.has(playerId));
+  }
+  const placementStages=resetConsolation?["main","consolation"]:[match.stage];
+  const removedMatches=tournament.matches.filter((item)=>later.includes(item)||
+    resetConsolation&&item.stage==="consolation"||
+    item.stage==="placement"&&placementStages.includes(item.placementFor));
+  return { removedMatches, resetConsolation, placementStages };
+}
+
+function deleteMatchResult(tournament, match) {
+  const plan=planResultDeletion(tournament,match);
+  if (plan.resetBrackets) resetGeneratedBrackets(tournament);
+  else {
+    const removed=new Set(plan.removedMatches);
+    tournament.matches=tournament.matches.filter((item)=>!removed.has(item));
+    if (plan.placementStages) {
+      tournament.placementPools=(tournament.placementPools||[]).filter((pool)=>!plan.placementStages.includes(pool.stage));
+      tournament.placementGeneratedFor=(tournament.placementGeneratedFor||[]).filter((stage)=>!plan.placementStages.includes(stage));
+    }
+    if (match.stage==="main") tournament.winnerId=null;
+    if (plan.resetConsolation) tournament.consolationGenerated=false;
+  }
+  Object.assign(match,{sets:[],winnerId:null,loserId:null,status:"pending"});
+  if (match.stage==="main"&&tournament.settings.mode==="knockout") rebuildMainFirstMatchHistory(tournament);
+  updateTournamentStatus(tournament);
+}
+
 function updateTournamentStatus(tournament) {
   const mainMatches=tournament.matches.filter((match)=>match.stage==="main");
   const consolationMatches=tournament.matches.filter((match)=>match.stage==="consolation");
@@ -836,19 +894,33 @@ function setWinner(match, sets) {
   match.status = "completed";
 }
 
-async function saveCurrent() {
-  state.tournament = await api(`/api/tournaments/${state.tournament.id}`, {
-    method: "PUT", body: JSON.stringify(state.tournament),
+async function saveCurrent(tournament=state.tournament) {
+  state.tournament = await api(`/api/tournaments/${tournament.id}`, {
+    method: "PUT", body: JSON.stringify(tournament),
   });
   renderTournament();
+}
+
+function bindRestoreTournament() {
+  const backupFileInput=document.querySelector("#backupFile");
+  document.querySelector("#restoreTournament").addEventListener("click",()=>backupFileInput.click());
+  backupFileInput.addEventListener("change",async()=>{
+    const file=backupFileInput.files?.[0];
+    if(!file)return;
+    try { await restoreTournamentBackup(file); }
+    catch(error) { toast(error.message); }
+    finally { backupFileInput.value=""; }
+  });
 }
 
 function renderHome(tournaments) {
   homeButton.classList.add("hidden");
   app.innerHTML = `<section class="hero"><div><div class="eyebrow">La competición, bien organizada</div><h1>Tu torneo. Cada punto cuenta.</h1><p>Grupos, cuadros y resultados en un solo sitio.</p></div><div class="hero-art" aria-hidden="true">🏓</div></section>
-    <div class="section-head"><h2>Torneos</h2><button class="button button-lime" id="newTournament">＋ Crear torneo</button></div>
+    <div class="section-head home-heading"><h2>Torneos</h2><div class="home-actions"><button class="button button-outline" id="restoreTournament">Recuperar torneo</button><button class="button button-lime" id="newTournament">＋ Crear torneo</button></div></div>
+    <input id="backupFile" class="hidden" type="file" accept=".json,application/json">
     ${tournaments.length ? `<div class="tournament-list">${tournaments.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).map((item)=>`<article class="tournament-row"><div><h3>${escapeHtml(item.name)}</h3><div class="subtle">${item.playerCount} jugadores · ${item.settings.bestOf===1?"1 set":`Al mejor de ${item.settings.bestOf}`} · ${new Date(item.updatedAt||item.createdAt).toLocaleDateString("es-ES")}</div></div><div class="row-actions"><button class="button button-outline" data-open="${item.id}">Gestionar →</button></div></article>`).join("")}</div>` : `<div class="empty">Todavía no hay torneos. Crea uno para empezar.</div>`}`;
   document.querySelector("#newTournament").addEventListener("click", renderSetup);
+  bindRestoreTournament();
   document.querySelectorAll("[data-open]").forEach((button)=>button.addEventListener("click",()=>openTournament(button.dataset.open)));
 }
 
@@ -916,15 +988,7 @@ function renderSetup() {
     renderManualAssignments();
   }));
   document.querySelector("#cancelSetup").addEventListener("click",loadHome);
-  const backupFileInput=document.querySelector("#backupFile");
-  document.querySelector("#restoreTournament").addEventListener("click",()=>backupFileInput.click());
-  backupFileInput.addEventListener("change",async()=>{
-    const file=backupFileInput.files?.[0];
-    if(!file)return;
-    try { await restoreTournamentBackup(file); }
-    catch(error) { toast(error.message); }
-    finally { backupFileInput.value=""; }
-  });
+  bindRestoreTournament();
   groupCountChanged();
   renderPlayers();
   document.querySelector("#setupForm").addEventListener("submit",async(event)=>{
@@ -1036,7 +1100,7 @@ function matchCard(tournament, match, scheduleIndex, editable) {
   return `<article class="match-card"><div class="match-top"><span class="badge ${match.status==="completed"?"done":"pending"}">${escapeHtml(stageLabel)}</span><span class="subtle">${scheduleIndex?`Partido ${scheduleIndex} · `:""}${match.bye?"BYE":match.status==="completed"?"Finalizado":"Pendiente"}</span></div>
     ${renderScoreRows(match,p1,p2)}
     <div class="match-result"><span class="scoreline">${match.bye?"Pasa por BYE":`Árbitro: ${escapeHtml(umpire)}`}</span>
-    ${match.status==="pending"||editable?`<button class="button button-outline" data-result="${match.id}">${match.status==="completed"?"Editar resultado":"Anotar resultado"}</button>`:""}</div>
+    ${match.status==="pending"||editable||match.status==="completed"&&match.sets.length&&!match.bye?`<button class="button button-outline" data-result="${match.id}">${match.status==="completed"?"Editar resultado":"Anotar resultado"}</button>`:""}</div>
     ${state.editingMatch===match.id?scoreForm(tournament,match):""}</article>`;
 }
 
@@ -1051,7 +1115,8 @@ function renderMatchList(tournament,matches,showScheduleNumbers=true) {
 function scoreForm(tournament,match) {
   const need=Math.ceil(tournament.settings.bestOf/2);
   const count=tournament.settings.bestOf;
-  return `<form class="score-form" data-score-form="${match.id}"><div class="helper-line">Introduce los puntos de cada set. El partido acaba al alcanzar ${need} sets ganados.</div>${Array.from({length:count},(_,index)=>{
+  const removalOnly=match.status==="completed"&&!canEditMatchResult(tournament,match);
+  return `<form class="score-form" data-score-form="${match.id}"><div class="helper-line">Introduce los puntos de cada set. El partido acaba al alcanzar ${need} sets ganados.${match.status==="completed"?" Para borrar el resultado, deja todos los sets vacíos y guarda.":""}${removalOnly?" Por ahora solo se puede borrar este resultado.":""}</div>${Array.from({length:count},(_,index)=>{
     const previous=match.sets[index]||["",""];
     return `<div class="set-row"><span>Set ${index+1}</span><input class="score-input" type="number" min="0" inputmode="numeric" value="${previous[0]}" aria-label="Puntos de ${escapeHtml(playerName(tournament,match.player1Id))}, set ${index+1}"><span>–</span><input class="score-input" type="number" min="0" inputmode="numeric" value="${previous[1]}" aria-label="Puntos de ${escapeHtml(playerName(tournament,match.player2Id))}, set ${index+1}"></div>`;
   }).join("")}<div class="form-actions"><button type="button" class="button button-quiet" data-cancel-result>Cancelar</button><button class="button button-lime">${match.status==="completed"?"Guardar cambios":"Guardar resultado"}</button></div></form>`;
@@ -1391,15 +1456,8 @@ function renderTournament() {
   });
   document.querySelector("#undoBrackets")?.addEventListener("click",async()=>{
     if(!window.confirm("Se eliminarán los cuadros sin resultados y podrás editar los resultados de grupo. ¿Continuar?"))return;
-    tournament.matches=tournament.matches.filter((match)=>match.stage==="group");
-    tournament.mainGenerated=false;
-    tournament.consolationGenerated=false;
-    tournament.placementPools=[];
-    tournament.placementGeneratedFor=[];
-    tournament.winnerId=null;
-    tournament.status="in_progress";
-    delete tournament.mainPlayedPlayerIds;
-    delete tournament.mainFirstLosers;
+    resetGeneratedBrackets(tournament);
+    updateTournamentStatus(tournament);
     await saveCurrent();
     toast("Cuadros deshechos; ya puedes editar los grupos.");
   });
@@ -1409,8 +1467,25 @@ async function saveScore(event,form) {
   event.preventDefault();
   const match=state.tournament.matches.find((item)=>item.id===form.dataset.scoreForm);
   const editingCompleted=match.status==="completed";
-  if(editingCompleted&&!canEditMatchResult(state.tournament,match))return toast("Solo se pueden editar resultados del último nivel jugado.");
   const fields=[...form.querySelectorAll(".score-input")];
+  if(editingCompleted&&fields.every((field)=>field.value==="")) {
+    try {
+      const tournament=state.tournament;
+      const plan=planResultDeletion(tournament,match);
+      const dependentResults=plan.removedMatches.filter((item)=>item.sets.length).length;
+      const hasDependencies=plan.resetBrackets||plan.removedMatches.length||
+        plan.placementStages?.some((stage)=>tournament.placementGeneratedFor?.includes(stage));
+      const resultsWarning=dependentResults?`, ${dependentResults===1?"incluido 1 resultado":`incluidos ${dependentResults} resultados`}`:"";
+      if(hasDependencies&&!window.confirm(`Al borrar este resultado se eliminarán los cuadros, rondas o clasificaciones dependientes${resultsWarning}. ¿Continuar?`))return;
+      const updated=JSON.parse(JSON.stringify(tournament));
+      deleteMatchResult(updated,updated.matches.find((item)=>item.id===match.id));
+      state.editingMatch=null;
+      await saveCurrent(updated);
+      toast("Resultado borrado.");
+    } catch(error) { toast(error.message); }
+    return;
+  }
+  if(editingCompleted&&!canEditMatchResult(state.tournament,match))return toast("Solo se pueden editar resultados del último nivel jugado.");
   const sets=[];
   for(let index=0;index<fields.length;index+=2) {
     const one=fields[index].value,two=fields[index+1].value;
