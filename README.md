@@ -12,7 +12,7 @@ Antes de anotar ningún resultado de eliminatorias o puestos, en cada Open se pu
 
 Al crear el torneo se puede activar la disputa de puestos. Al finalizar cada Open, los jugadores eliminados en la misma ronda juegan una liguilla para ordenar sus puestos; al completar todos los partidos se muestra la clasificación final. Open A y Open B se clasifican por separado y el orden general coloca primero Open A.
 
-Desde la gestión del torneo se puede descargar una copia JSON completa. En la pantalla inicial o en «Crear torneo», «Recuperar torneo» carga esa copia como un torneo independiente, con un identificador nuevo y el resto de datos conservados, para continuar sin modificar el original.
+Desde la gestión del torneo se puede cambiar su nombre, eliminarlo (con doble confirmación) y descargar una copia JSON completa. En la pantalla inicial o en «Crear torneo», «Recuperar torneo» carga esa copia como un torneo independiente, con un identificador nuevo y el resto de datos conservados, para continuar sin modificar el original.
 
 Los resultados de grupo pueden editarse mientras no haya resultados de eliminatorias; se recalculan las clasificaciones y se vuelve a preguntar si se generan los cuadros. Si estos se generaron pero aún no se anotó ningún resultado de eliminatoria, se pueden deshacer para corregir los grupos. En cada cuadro de eliminatorias solo se puede editar el último nivel jugado; los niveles posteriores se reconstruyen con los nuevos ganadores. Si eso reinicia un Open B ya jugado, la aplicación pide confirmación.
 

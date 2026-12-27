@@ -963,6 +963,40 @@ async function saveCurrent(tournament=state.tournament) {
   renderTournament();
 }
 
+async function renameTournament() {
+  const tournament = state.tournament;
+  const name = window.prompt("Nuevo nombre del torneo:", tournament.name);
+  if (name === null) return;
+  const trimmedName = name.trim();
+  if (!trimmedName) {
+    toast("Indica el nombre del torneo.");
+    return;
+  }
+  if (trimmedName.length > 70) {
+    toast("El nombre del torneo no puede superar los 70 caracteres.");
+    return;
+  }
+  try {
+    await saveCurrent({ ...tournament, name: trimmedName });
+    toast("Nombre del torneo actualizado.");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function deleteTournament() {
+  const tournament = state.tournament;
+  if (!window.confirm(`¿Eliminar el torneo «${tournament.name}»? Esta acción no se puede deshacer.`)) return;
+  if (!window.confirm(`Confirma de nuevo que quieres eliminar «${tournament.name}» y todos sus datos.`)) return;
+  try {
+    await api(`/api/tournaments/${tournament.id}`, { method: "DELETE" });
+    await loadHome();
+    toast("Torneo eliminado.");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
 function bindRestoreTournament() {
   const backupFileInput=document.querySelector("#backupFile");
   document.querySelector("#restoreTournament").addEventListener("click",()=>backupFileInput.click());
@@ -1710,10 +1744,12 @@ function renderTournament() {
   const hasGroups=tournament.settings.mode==="groups";
   const tabs=hasGroups?[["groups","Grupos"],["main","Open A"],...(tournament.settings.consolation?[["consolation","Open B"]]:[])]:[["main","Open A"],...(tournament.settings.consolation?[["consolation","Open B"]]:[])];
   if(!tabs.some(([key])=>key===state.tab))state.tab=tabs[0][0];
-  app.innerHTML=`<div class="page-head"><div><div class="eyebrow">${tournament.players.length} jugadores · ${tournament.settings.bestOf===1?"1 set":`Al mejor de ${tournament.settings.bestOf}`}</div><h1>${escapeHtml(tournament.name)}</h1><div class="subtle">${hasGroups?`${tournament.groups.length} grupos · ${tournament.settings.groupMethod==="manual"?"Grupos manuales":tournament.settings.groupMethod==="seed"?"Sorteo por seed":"Sorteo puro"}`:"Eliminatorias"}${tournament.settings.singleTable?" · Una mesa":""}</div></div><div class="page-actions"><button id="saveBackup" class="button button-lime">Guardar torneo</button><button id="refreshButton" class="button button-outline">Actualizar</button></div></div>
+  app.innerHTML=`<div class="page-head"><div><div class="eyebrow">${tournament.players.length} jugadores · ${tournament.settings.bestOf===1?"1 set":`Al mejor de ${tournament.settings.bestOf}`}</div><h1>${escapeHtml(tournament.name)}</h1><div class="subtle">${hasGroups?`${tournament.groups.length} grupos · ${tournament.settings.groupMethod==="manual"?"Grupos manuales":tournament.settings.groupMethod==="seed"?"Sorteo por seed":"Sorteo puro"}`:"Eliminatorias"}${tournament.settings.singleTable?" · Una mesa":""}</div></div><div class="page-actions"><button id="renameTournament" class="button button-outline">Cambiar nombre</button><button id="saveBackup" class="button button-lime">Guardar torneo</button><button id="refreshButton" class="button button-outline">Actualizar</button><button id="deleteTournament" class="button button-danger">Eliminar torneo</button></div></div>
   ${tournament.status==="completed"&&tournament.winnerId?`<div class="winner-banner">🏆 Torneo finalizado · ${escapeHtml(playerName(tournament,tournament.winnerId))}</div>`:""}
   <nav class="tabs">${tabs.map(([key,label])=>`<button class="tab ${state.tab===key?"active":""}" data-tab="${key}">${label}</button>`).join("")}</nav>
   ${state.tab==="groups"?renderGroups(tournament):`${renderKnockout(tournament,state.tab)}${state.tab==="main"?renderFinalClassification(tournament):""}`}`;
+  document.querySelector("#renameTournament").addEventListener("click", renameTournament);
+  document.querySelector("#deleteTournament").addEventListener("click", deleteTournament);
   document.querySelector("#refreshButton").addEventListener("click",()=>openTournament(tournament.id));
   document.querySelector("#saveBackup").addEventListener("click",async()=>{
     try {

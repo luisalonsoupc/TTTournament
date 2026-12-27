@@ -156,6 +156,15 @@ const server = http.createServer(async (request, response) => {
       });
       return tournament ? sendJson(response, 200, tournament) : sendJson(response, 404, { error: "No se encontró el torneo." });
     }
+    if (match && request.method === "DELETE") {
+      const deleted = await updateTournaments((tournaments) => {
+        const index = tournaments.findIndex((item) => item.id === match[1]);
+        if (index < 0) return false;
+        tournaments.splice(index, 1);
+        return true;
+      });
+      return deleted ? sendJson(response, 200, { ok: true }) : sendJson(response, 404, { error: "No se encontró el torneo." });
+    }
 
     if (url.pathname.startsWith("/api/")) return sendJson(response, 404, { error: "Ruta API no encontrada." });
     return await serveStatic(url.pathname, response);

@@ -251,6 +251,59 @@ test("la API rechaza fechas no válidas al recuperar un torneo", async () => {
   assert.deepEqual(await (await fetch("/api/tournaments")).json(), []);
 });
 
+test("elimina un torneo existente y responde 404 al intentar borrarlo otra vez", async () => {
+  const fetch = createInMemoryTournamentServer();
+  const tournament = { name: "Prueba", players: [{ name: "A" }, { name: "B" }],
+    settings: { bestOf: 1, mode: "knockout" } };
+  const created = await fetch("/api/tournaments", { method: "POST", body: JSON.stringify(tournament) });
+  const { id } = await created.json();
+
+  const deleted = await fetch(`/api/tournaments/${id}`, { method: "DELETE" });
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(await deleted.json(), { ok: true });
+  assert.deepEqual(await (await fetch("/api/tournaments")).json(), []);
+  assert.equal((await fetch(`/api/tournaments/${id}`, { method: "DELETE" })).status, 404);
+});
+
+test("renombra torneos y exige las dos confirmaciones antes de borrarlos", async () => {
+  const events = [];
+  let confirmationAnswers = [true, true];
+  const client = {
+    state: { tournament: { id: "torneo-1", name: "Nombre anterior" } },
+    window: {
+      prompt: () => "  Nombre nuevo  ",
+      confirm: () => { events.push("confirm"); return confirmationAnswers.shift(); },
+    },
+    api: async (url, options) => {
+      events.push({ url, options });
+      return options.method === "PUT" ? JSON.parse(options.body) : { ok: true };
+    },
+    renderTournament() {},
+    loadHome: async () => { events.push("home"); },
+    toast: (message) => events.push(message),
+  };
+  vm.createContext(client);
+  const actions = source.slice(source.indexOf("async function saveCurrent"), source.indexOf("function bindRestoreTournament"));
+  vm.runInContext(`${actions}; this.renameTournament=renameTournament; this.deleteTournament=deleteTournament;`, client);
+
+  await client.renameTournament();
+  assert.equal(client.state.tournament.name, "Nombre nuevo");
+  assert.equal(events.find((event) => typeof event === "object").options.method, "PUT");
+  assert.ok(events.includes("Nombre del torneo actualizado."));
+
+  events.length = 0;
+  await client.deleteTournament();
+  assert.equal(events.filter((event) => event === "confirm").length, 2);
+  assert.equal(events.find((event) => typeof event === "object").options.method, "DELETE");
+  assert.ok(events.includes("home"));
+
+  events.length = 0;
+  confirmationAnswers = [true, false];
+  await client.deleteTournament();
+  assert.equal(events.filter((event) => event === "confirm").length, 2);
+  assert.equal(events.some((event) => typeof event === "object"), false);
+});
+
 test("distribuye seeds consecutivos en grupos diferentes", () => {
   const players = Array.from({ length: 8 }, (_, index) => ({ name: `Jugador ${index + 1}`, seed: index + 1 }));
   const tournament = context.createTournament({ name: "Prueba", players, settings: {
