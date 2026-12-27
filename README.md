@@ -10,7 +10,7 @@ Al generar los Opens desde los grupos, los BYEs se asignan primero a los mejores
 
 Antes de anotar ningún resultado de eliminatorias o puestos, en cada Open se pueden intercambiar dos plazas de la primera ronda, incluidos los BYEs, tanto en la vista de lista como en la esquemática. El intercambio conserva los participantes y actualiza los pases directos y los avisos de cruces del mismo grupo.
 
-Al crear el torneo se puede activar la disputa de puestos. Al finalizar cada Open, los jugadores eliminados en la misma ronda juegan una liguilla para ordenar sus puestos; al completar todos los partidos se muestra la clasificación final. Open A y Open B se clasifican por separado y el orden general coloca primero Open A.
+Al crear el torneo se puede activar la disputa de puestos. Al terminar cada ronda, los jugadores eliminados en esa ronda tienen disponible una liguilla para ordenar sus puestos; al completar todos los partidos se muestra la clasificación final. Open A y Open B se clasifican por separado y el orden general coloca primero Open A.
 
 Desde la gestión del torneo se puede cambiar su nombre, eliminarlo (con doble confirmación) y descargar una copia JSON completa. En la pantalla inicial o en «Crear torneo», «Recuperar torneo» carga esa copia como un torneo independiente, con un identificador nuevo y el resto de datos conservados, para continuar sin modificar el original.
 

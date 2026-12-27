@@ -749,32 +749,50 @@ function swapBracketPlayers(tournament, stage, firstIndex, secondIndex) {
   if(tournament.settings.mode==="groups") updateDrawWarnings(tournament,true);
 }
 
-function generatePlacementMatches(tournament, stage) {
+function generatePlacementMatches(tournament, stage, completedRound = null, completedMatches = null) {
   if(!tournament.settings.placementMatches)return;
-  tournament.placementGeneratedFor ||= [];
   tournament.placementPools ||= [];
-  if(tournament.placementGeneratedFor.includes(stage))return;
+  tournament.placementGeneratedFor ||= [];
   const stageMatches=tournament.matches.filter((match)=>match.stage===stage);
-  if(stageMatches.length&&!stageMatches.every((match)=>match.status==="completed"))return;
-  const finalRound=stageMatches.length?Math.max(...stageMatches.map((match)=>match.round)):0;
-  const finalMatch=stageMatches.filter((match)=>match.round===finalRound).sort((a,b)=>a.slot-b.slot).pop();
-  const champion=stage==="main"?tournament.winnerId:finalMatch?.winnerId;
-  if(!champion&&stageMatches.length)return;
+  if(completedRound===null) {
+    if(stageMatches.length||tournament.placementGeneratedFor.includes(stage))return;
+    if(stage==="main"&&tournament.winnerId) {
+      tournament.placementPools.push({id:id(),stage,firstPlace:1,lastPlace:1,playerIds:[tournament.winnerId]});
+    }
+    tournament.placementGeneratedFor.push(stage);
+    return;
+  }
+
+  if(!Array.isArray(tournament.placementGeneratedRounds)) {
+    tournament.placementGeneratedRounds=[];
+    if(tournament.placementGeneratedFor.includes(stage)) {
+      for(const round of new Set(stageMatches.map((match)=>match.round))) {
+        tournament.placementGeneratedRounds.push(`${stage}:${round}`);
+      }
+    }
+  }
+  const roundKey=`${stage}:${completedRound}`;
+  if(tournament.placementGeneratedRounds.includes(roundKey))return;
+  const roundMatches=completedMatches||stageMatches.filter((match)=>match.round===completedRound);
+  if(!roundMatches.length||!roundMatches.every((match)=>match.status==="completed"))return;
+  const winners=roundMatches.map((match)=>match.winnerId).filter(Boolean);
+  const losers=roundMatches.map((match)=>match.loserId).filter(Boolean);
+  const isFinal=winners.length<=1;
+  if(isFinal&&!winners.length&&stageMatches.length)return;
+
   const pools=[];
-  if(champion) {
-    pools.push({id:id(),stage,firstPlace:1,lastPlace:1,playerIds:[champion]});
-    if(finalMatch?.loserId)pools.push({id:id(),stage,firstPlace:2,lastPlace:2,playerIds:[finalMatch.loserId]});
+  if(isFinal) {
+    const champion=stage==="main"?tournament.winnerId||winners[0]:winners[0];
+    if(champion)pools.push({id:id(),stage,firstPlace:1,lastPlace:1,playerIds:[champion]});
+    if(losers[0])pools.push({id:id(),stage,firstPlace:2,lastPlace:2,playerIds:[losers[0]]});
+  } else if(losers.length&&!(stage==="main"&&tournament.settings.mode==="knockout"&&tournament.settings.consolation&&completedRound===1)) {
+    const firstPlace=winners.length+1;
+    pools.push({
+      id:id(),stage,eliminationRound:completedRound,firstPlace,
+      lastPlace:firstPlace+losers.length-1,playerIds:losers,
+    });
   }
-  for(let round=1;round<finalRound;round++) {
-    const playerIds=[...new Set(stageMatches.filter((match)=>match.round===round&&match.loserId).map((match)=>match.loserId))];
-    if(!playerIds.length)continue;
-    if(stage==="main"&&tournament.settings.mode==="knockout"&&tournament.settings.consolation&&round===1)continue;
-    const laterLosses=stageMatches.filter((match)=>match.round>round&&match.loserId).length;
-    const firstPlace=2+laterLosses;
-    pools.push({id:id(),stage,firstPlace,lastPlace:firstPlace+playerIds.length-1,playerIds});
-  }
-  const entrants=new Set(stageMatches.filter((match)=>match.round===1).flatMap((match)=>[match.player1Id,match.player2Id]).filter(Boolean));
-  if(!stageMatches.length&&champion)entrants.add(champion);
+
   const matches=[];
   for(const pool of pools) {
     if(pool.playerIds.length<2)continue;
@@ -791,10 +809,12 @@ function generatePlacementMatches(tournament, stage) {
       }
     }
   }
+  const entrants=new Set(stageMatches.filter((match)=>match.round===1).flatMap((match)=>[match.player1Id,match.player2Id]).filter(Boolean));
   assignUmpires(tournament,matches,()=>[...entrants]);
   tournament.placementPools.push(...pools);
   tournament.matches.push(...matches);
-  tournament.placementGeneratedFor.push(stage);
+  tournament.placementGeneratedRounds.push(roundKey);
+  if(isFinal&&!tournament.placementGeneratedFor.includes(stage))tournament.placementGeneratedFor.push(stage);
 }
 
 function advanceBracket(tournament, stage, completedRound) {
@@ -806,7 +826,7 @@ function advanceBracket(tournament, stage, completedRound) {
   const winners = currentRound.map((match) => match.winnerId).filter(Boolean);
   if (winners.length <= 1) {
     if (stage === "main" && winners.length === 1) tournament.winnerId = winners[0];
-    generatePlacementMatches(tournament, stage);
+    generatePlacementMatches(tournament, stage, completedRound, currentRound);
     return;
   }
   const losers = currentRound.map((match) => match.loserId).filter(Boolean);
@@ -814,6 +834,7 @@ function advanceBracket(tournament, stage, completedRound) {
   const matches = makeRoundMatches(entries, stage, completedRound + 1, winners);
   assignUmpires(tournament, matches, () => losers);
   tournament.matches.push(...matches);
+  generatePlacementMatches(tournament, stage, completedRound, currentRound);
 }
 
 function maybeCreateNoGroupsConsolation(tournament) {
@@ -826,9 +847,10 @@ function maybeCreateNoGroupsConsolation(tournament) {
     const matches = makeRoundMatches(entries, "consolation", 1);
     assignUmpires(tournament, matches, () => losers);
     tournament.matches.push(...matches);
+  } else {
+    generatePlacementMatches(tournament, "consolation");
   }
   tournament.consolationGenerated = true;
-  generatePlacementMatches(tournament, "consolation");
 }
 
 function rebuildMainFirstMatchHistory(tournament) {
@@ -867,6 +889,7 @@ function resetGeneratedBrackets(tournament) {
   tournament.consolationGenerated=false;
   tournament.placementPools=[];
   tournament.placementGeneratedFor=[];
+  tournament.placementGeneratedRounds=[];
   tournament.winnerId=null;
   delete tournament.drawWarnings;
   delete tournament.mainPlayedPlayerIds;
@@ -910,6 +933,8 @@ function deleteMatchResult(tournament, match) {
     if (plan.placementStages) {
       tournament.placementPools=(tournament.placementPools||[]).filter((pool)=>!plan.placementStages.includes(pool.stage));
       tournament.placementGeneratedFor=(tournament.placementGeneratedFor||[]).filter((stage)=>!plan.placementStages.includes(stage));
+      tournament.placementGeneratedRounds=(tournament.placementGeneratedRounds||[])
+        .filter((key)=>!plan.placementStages.some((stage)=>key.startsWith(`${stage}:`)));
     }
     if (match.stage==="main") tournament.winnerId=null;
     if (plan.resetConsolation) tournament.consolationGenerated=false;
@@ -1884,6 +1909,8 @@ async function saveScore(event,form) {
         .filter((pool)=>!affectedPlacementStages.includes(pool.stage));
       state.tournament.placementGeneratedFor=(state.tournament.placementGeneratedFor||[])
         .filter((stage)=>!affectedPlacementStages.includes(stage));
+      state.tournament.placementGeneratedRounds=(state.tournament.placementGeneratedRounds||[])
+        .filter((key)=>!affectedPlacementStages.some((stage)=>key.startsWith(`${stage}:`)));
       if(match.stage==="main")state.tournament.winnerId=null;
       if(match.stage==="main"&&state.tournament.settings.mode==="knockout") {
         state.tournament.consolationGenerated=false;

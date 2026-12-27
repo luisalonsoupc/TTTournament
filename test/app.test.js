@@ -24,6 +24,8 @@ const roundLabels = source.slice(source.indexOf("function eliminationRoundLabel"
 vm.runInContext(`${roundLabels}; this.eliminationRoundLabel=eliminationRoundLabel;`, context);
 const bracketTree = source.slice(source.indexOf("function renderBracketTree"), source.indexOf("function enableBracketDrag"));
 vm.runInContext(`${bracketTree}; this.renderBracketTree=renderBracketTree; this.renderPrintMatches=renderPrintMatches; this.bracketPrintLayout=bracketPrintLayout; this.printTournament=printTournament;`, context);
+const placementRendering = source.slice(source.indexOf("function renderPlacementMatches"), source.indexOf("function finalStageRanking"));
+vm.runInContext(`${placementRendering}; this.renderPlacementMatches=renderPlacementMatches;`, context);
 const classificationFunctions = source.slice(source.indexOf("function finalStageRanking"), source.indexOf("function renderBracketTree"));
 vm.runInContext(`${classificationFunctions}; this.finalStageRanking=finalStageRanking; this.renderFinalClassification=renderFinalClassification;`, context);
 const groupRendering = source.slice(source.indexOf("function renderGroups"), source.indexOf("function eliminationRoundLabel"));
@@ -1062,6 +1064,19 @@ test("genera partidos por puestos y clasificación completa al terminar", () => 
       match.loserId = match.winnerId === match.player1Id ? match.player2Id : match.player1Id;
     }
     context.advanceBracket(tournament, "main", round);
+    if (round === 1) {
+      const pool = tournament.placementPools.find((item) => item.eliminationRound === 1);
+      assert.deepEqual([pool.firstPlace, pool.lastPlace], [5, 8]);
+      assert.equal(tournament.matches.filter((match) => match.stage === "placement" && match.placementPoolId === pool.id).length, 6);
+      const placementMarkup = context.renderPlacementMatches(tournament, "main");
+      assert.match(placementMarkup, /Puestos 5–8/);
+      assert.equal((placementMarkup.match(/class="match-card"/g) || []).length, 6);
+    }
+    if (round === 2) {
+      const pool = tournament.placementPools.find((item) => item.eliminationRound === 2);
+      assert.deepEqual([pool.firstPlace, pool.lastPlace], [3, 4]);
+      assert.equal(tournament.matches.filter((match) => match.stage === "placement" && match.placementPoolId === pool.id).length, 1);
+    }
   }
   const ranges = Array.from(tournament.placementPools)
     .filter((pool) => pool.stage === "main")
