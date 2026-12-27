@@ -23,7 +23,7 @@ vm.runInContext(`${matchRendering}; this.matchCard=matchCard; this.renderMatchLi
 const roundLabels = source.slice(source.indexOf("function eliminationRoundLabel"), source.indexOf("function renderKnockout"));
 vm.runInContext(`${roundLabels}; this.eliminationRoundLabel=eliminationRoundLabel;`, context);
 const bracketTree = source.slice(source.indexOf("function renderBracketTree"), source.indexOf("function enableBracketDrag"));
-vm.runInContext(`${bracketTree}; this.renderBracketTree=renderBracketTree; this.renderPrintMatches=renderPrintMatches;`, context);
+vm.runInContext(`${bracketTree}; this.renderBracketTree=renderBracketTree; this.renderPrintMatches=renderPrintMatches; this.bracketPrintLayout=bracketPrintLayout; this.printTournament=printTournament;`, context);
 const classificationFunctions = source.slice(source.indexOf("function finalStageRanking"), source.indexOf("function renderBracketTree"));
 vm.runInContext(`${classificationFunctions}; this.finalStageRanking=finalStageRanking; this.renderFinalClassification=renderFinalClassification;`, context);
 const groupRendering = source.slice(source.indexOf("function renderGroups"), source.indexOf("function eliminationRoundLabel"));
@@ -834,6 +834,88 @@ test("imprime casillas vacías para todos los sets posibles solo en partidos pen
       assert.doesNotMatch(context.renderMatchList(tournament, expected), /print-score-grid/);
     }
     assert.match(context.renderPrintMatches(group, "group"), /Ana &amp; Alba/);
+  }
+});
+
+test("aplica la orientación elegida a las listas y limpia los elementos de impresión", () => {
+  const players = Array.from({ length: 4 }, (_, index) => ({ name: `Jugador ${index + 1}` }));
+  const group = context.createTournament({ name: "Grupos", players, settings: {
+    bestOf: 1, mode: "groups", groupCount: 2, groupMethod: "seed", mainQualifiers: 2,
+  } });
+  const knockout = context.createTournament({ name: "Open", players, settings: {
+    bestOf: 1, mode: "knockout", consolation: false,
+  } });
+  const knockoutRendering = source.slice(source.indexOf("function renderKnockout"), source.indexOf("function finalStageRanking"));
+  vm.runInContext(`${knockoutRendering}; this.renderKnockout=renderKnockout;`, context);
+  context.state.bracketViews = { main: "list" };
+  let style, output, afterPrint;
+  context.document = {
+    createElement: () => ({
+      innerHTML: "", textContent: "", removed: false,
+      insertAdjacentHTML(position, html) { this.innerHTML += html; },
+      remove() { this.removed = true; },
+    }),
+    head: { append(element) { style = element; } },
+    body: { append(element) { output = element; } },
+  };
+  context.window = {
+    addEventListener(event, callback) { assert.equal(event, "afterprint"); afterPrint = callback; },
+    removeEventListener() {},
+    print() { assert.ok(style && output); },
+  };
+  try {
+    for (const orientation of ["landscape", "portrait"]) {
+      context.state.printOrientation = orientation;
+      for (const [tournament, stage] of [[group, "group"], [knockout, "main"]]) {
+        const controls = stage === "group" ? context.renderGroups(tournament) : context.renderKnockout(tournament, stage);
+        assert.match(controls, new RegExp(`<option value="${orientation}" selected>`));
+        for (const mode of ["pending", "all"]) {
+          context.printTournament(tournament, stage, mode);
+          assert.equal(style.textContent, `@page{size:A4 ${orientation}}`);
+          assert.match(output.innerHTML, mode === "pending" ? /Partidos pendientes/ : /Todos los partidos/);
+          afterPrint();
+          assert.equal(style.removed, true);
+          assert.equal(output.removed, true);
+        }
+      }
+    }
+  } finally {
+    delete context.document;
+    delete context.window;
+    delete context.state.printOrientation;
+    delete context.state.bracketViews;
+  }
+});
+
+test("divide cuadros en ambas orientaciones sin cortar ningún partido", () => {
+  for (const size of [2, 4, 16, 128]) {
+    const tournament = context.createTournament({ name: "Cuadro", players: Array.from({ length: size }, (_, index) => ({
+      name: `Jugador ${index + 1}`, seed: index + 1,
+    })), settings: { bestOf: 1, mode: "knockout", consolation: false } });
+    const html = context.renderBracketTree(tournament, "main", tournament.matches, Math.log2(size));
+    const [, width, height] = html.match(/class="bracket-canvas" style="width:(\d+)px;height:(\d+)px"/).map(Number);
+    for (const orientation of ["landscape", "portrait"]) {
+      const layout = context.bracketPrintLayout(width, height, 78, orientation);
+      assert.equal(layout.limitWidth, orientation === "portrait" ? 680 : 980);
+      assert.equal(layout.limitHeight, orientation === "portrait" ? 920 : 600);
+      for (const [positions, limit, extent] of [
+        [layout.xOffsets, layout.limitWidth, layout.scaledWidth],
+        [layout.yOffsets, layout.limitHeight, layout.scaledHeight],
+      ]) {
+        assert.equal(positions[0], 0);
+        assert.ok(positions[positions.length - 1] + limit >= extent - 1e-8);
+        positions.slice(1).forEach((position, index) => assert.ok(position <= positions[index] + limit));
+      }
+      for (const column of html.split('<section class="bracket-round"').slice(1)) {
+        const left = Number(column.match(/style="left:(\d+)px"/)[1]) * layout.scale;
+        const nodes = [...column.matchAll(/class="bracket-node [^"]*" style="top:([\d.]+)px;height:78px/g)];
+        assert.ok(layout.xOffsets.some((x) => x <= left && x + layout.limitWidth >= left + 248 * layout.scale - 1e-8));
+        for (const node of nodes) {
+          const top = Number(node[1]) * layout.scale;
+          assert.ok(layout.yOffsets.some((y) => y <= top && y + layout.limitHeight >= top + 78 * layout.scale - 1e-8));
+        }
+      }
+    }
   }
 });
 

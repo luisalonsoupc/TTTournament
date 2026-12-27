@@ -1,7 +1,7 @@
 const app = document.querySelector("#app");
 const homeButton = document.querySelector("#homeButton");
 const toastElement = document.querySelector("#toast");
-const state = { tournament: null, tab: "groups", editingMatch: null, editingUmpire: null, bracketViews: { main: "list", consolation: "list" } };
+const state = { tournament: null, tab: "groups", editingMatch: null, editingUmpire: null, printOrientation: "landscape", bracketViews: { main: "list", consolation: "list" } };
 const id = () => crypto.randomUUID();
 const playerName = (tournament, playerId) => tournament.players.find((player) => player.id === playerId)?.name || "Por decidir";
 
@@ -1218,6 +1218,11 @@ function renderGroupStandings(tournament) {
   return tournament.groups.map((group)=>renderGroupStanding(tournament,group)).join("")+standingsNote;
 }
 
+function renderPrintOrientation() {
+  const portrait=state.printOrientation==="portrait";
+  return `<label class="print-orientation">Orientación <select data-print-orientation><option value="landscape"${portrait?"":" selected"}>Apaisado</option><option value="portrait"${portrait?" selected":""}>Vertical</option></select></label>`;
+}
+
 function renderGroups(tournament) {
   const groupMatches=tournament.matches.filter((match)=>match.stage==="group");
   const groupsComplete=groupMatches.every((match)=>match.status==="completed");
@@ -1231,7 +1236,7 @@ function renderGroups(tournament) {
   return `<div>${drawWarnings}${renderGroupStandings(tournament)}
     ${bracketControls}
     <div class="section-head"><h2>Partidos de grupo</h2><span class="status-filter">${tournament.matches.filter((match)=>match.stage==="group"&&match.status==="completed").length}/${tournament.matches.filter((match)=>match.stage==="group").length} completados</span></div>
-    <div class="print-controls"><button class="button button-outline" data-print-pending="group">Imprimir partidos pendientes</button><button class="button button-outline" data-print-all="group">Imprimir todos los partidos y clasificaciones</button></div>
+    <div class="print-controls">${renderPrintOrientation()}<button class="button button-outline" data-print-pending="group">Imprimir partidos pendientes</button><button class="button button-outline" data-print-all="group">Imprimir todos los partidos y clasificaciones</button></div>
     ${renderMatchList(tournament,tournament.matches.filter((match)=>match.stage==="group"))}</div>`;
 }
 
@@ -1259,7 +1264,7 @@ function renderKnockout(tournament,stage) {
   const playerEditor=canEditBracketPlayers(tournament,stage)
     ?`<form class="bracket-controls" data-swap-bracket="${stage}"><div><strong>Editar enfrentamientos</strong><p>Intercambia dos plazas, incluidos los BYEs.</p></div><div class="field"><label>Primera plaza<select name="first">${options(0)}</select></label></div><div class="field"><label>Segunda plaza<select name="second">${options(2)}</select></label></div><button class="button button-outline" type="submit">Intercambiar</button></form>`:"";
   const controls=`<div class="bracket-view-controls"><button class="button ${view==="list"?"button-lime":"button-outline"}" data-bracket-view="list">Lista</button><button class="button ${view==="tree"?"button-lime":"button-outline"}" data-bracket-view="tree">Cuadro esquemático</button></div>
-    <div class="print-controls"><button class="button button-outline" data-print-pending="${stage}">Imprimir partidos pendientes</button><button class="button button-outline" data-print-all="${stage}">Imprimir todos los partidos</button><button class="button button-outline" data-print-bracket="${stage}">Imprimir cuadro esquemático</button></div>`;
+    <div class="print-controls">${renderPrintOrientation()}<button class="button button-outline" data-print-pending="${stage}">Imprimir partidos pendientes</button><button class="button button-outline" data-print-all="${stage}">Imprimir todos los partidos</button><button class="button button-outline" data-print-bracket="${stage}">Imprimir cuadro esquemático</button></div>`;
   const content=view==="tree"?renderBracketTree(tournament,stage,matches,totalRounds):rounds.map((round)=>{
     const matchesInRound=matches.filter((match)=>match.round===round);
     const label=eliminationRoundLabel(round,totalRounds);
@@ -1406,7 +1411,28 @@ function renderPrintMatches(tournament,stage,all=false) {
   return matches.length?renderMatchList(tournament,matches,true,!all):`<p>${empty}</p>`;
 }
 
+function bracketPrintLayout(width,height,nodeHeight,orientation) {
+  const limitWidth=orientation==="portrait"?680:980;
+  const limitHeight=orientation==="portrait"?920:600;
+  const scale=Math.min(1,Math.max(0.8,Math.min(limitWidth/width,limitHeight/height)));
+  const offsets=(size,limit,overlap)=>{
+    const positions=[0];
+    while(positions[positions.length-1]+limit<size) {
+      positions.push(Math.min(positions[positions.length-1]+limit-overlap,size-limit));
+    }
+    return positions;
+  };
+  const scaledWidth=width*scale,scaledHeight=height*scale;
+  return {
+    limitWidth,limitHeight,scale,scaledWidth,scaledHeight,
+    xOffsets:offsets(scaledWidth,limitWidth,248*scale),
+    yOffsets:offsets(scaledHeight,limitHeight,nodeHeight*scale),
+  };
+}
+
 function printTournament(tournament,stage,mode) {
+  const orientation=state.printOrientation;
+  if(orientation!=="portrait"&&orientation!=="landscape")throw new Error("Orientación de impresión no válida.");
   const label=stage==="group"?"Grupos":stage==="main"?"Open A":"Open B";
   const output=document.createElement("div");
   output.className="print-output";
@@ -1421,17 +1447,8 @@ function printTournament(tournament,stage,mode) {
     const canvas=viewport.querySelector(".bracket-canvas");
     const width=parseFloat(canvas.style.width),height=parseFloat(canvas.style.height);
     const nodeHeight=parseFloat(canvas.querySelector(".bracket-node").style.height);
-    const scale=Math.min(1,Math.max(0.8,Math.min(980/width,600/height)));
-    const scaledWidth=width*scale,scaledHeight=height*scale;
-    const offsets=(size,limit,overlap)=>{
-      const positions=[0];
-      while(positions[positions.length-1]+limit<size) {
-        positions.push(Math.min(positions[positions.length-1]+limit-overlap,size-limit));
-      }
-      return positions;
-    };
-    const xOffsets=offsets(scaledWidth,980,248*scale);
-    const yOffsets=offsets(scaledHeight,600,nodeHeight*scale);
+    const {limitWidth,limitHeight,scale,scaledWidth,scaledHeight,xOffsets,yOffsets}=
+      bracketPrintLayout(width,height,nodeHeight,orientation);
     viewport.remove();
     output.querySelector(".bracket-drag-hint").remove();
     const pageCount=xOffsets.length*yOffsets.length;
@@ -1443,8 +1460,8 @@ function printTournament(tournament,stage,mode) {
       if(pageCount>1)sheet.innerHTML=`<p>Hoja ${pageNumber} de ${pageCount}</p>`;
       const tile=document.createElement("div");
       tile.className="print-bracket-tile";
-      tile.style.width=`${Math.min(980,scaledWidth-x)}px`;
-      tile.style.height=`${Math.min(600,scaledHeight-y)}px`;
+      tile.style.width=`${Math.min(limitWidth,scaledWidth-x)}px`;
+      tile.style.height=`${Math.min(limitHeight,scaledHeight-y)}px`;
       const copy=canvas.cloneNode(true);
       copy.style.transform=`translate(${-x}px,${-y}px) scale(${scale})`;
       tile.append(copy);
@@ -1454,9 +1471,18 @@ function printTournament(tournament,stage,mode) {
   } else {
     output.insertAdjacentHTML("beforeend",renderPrintMatches(tournament,stage,mode==="all"));
   }
+  const pageStyle=document.createElement("style");
+  pageStyle.textContent=`@page{size:A4 ${orientation}}`;
+  document.head.append(pageStyle);
   document.body.append(output);
-  window.addEventListener("afterprint",()=>output.remove(),{once:true});
-  window.print();
+  const cleanup=()=>{output.remove();pageStyle.remove();};
+  window.addEventListener("afterprint",cleanup,{once:true});
+  try { window.print(); }
+  catch(error) {
+    window.removeEventListener("afterprint",cleanup);
+    cleanup();
+    throw error;
+  }
 }
 
 function enableBracketDrag(viewport) {
@@ -1583,6 +1609,9 @@ function renderTournament() {
   document.querySelectorAll("[data-bracket-view]").forEach((button)=>button.addEventListener("click",()=>{
     state.bracketViews[state.tab]=button.dataset.bracketView;
     renderTournament();
+  }));
+  document.querySelectorAll("[data-print-orientation]").forEach((select)=>select.addEventListener("change",()=>{
+    state.printOrientation=select.value;
   }));
   document.querySelectorAll("[data-print-pending]").forEach((button)=>button.addEventListener("click",()=>
     printTournament(tournament,button.dataset.printPending,"pending")));
