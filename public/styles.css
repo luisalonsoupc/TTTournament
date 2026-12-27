@@ -28,7 +28,7 @@
   .print-output th,.print-output td{overflow-wrap:anywhere}
   .print-output .match-card{break-inside:avoid;page-break-inside:avoid;margin:6px 0;padding:8px 12px;border:1px solid #888;border-radius:0}
   .print-output .print-score-grid{table-layout:fixed;border-collapse:collapse;margin:6px 0}
-  .print-output .print-score-grid .print-set-columns{width:12mm}
+  .print-output .print-score-grid .print-set-columns{width:20mm}
   .print-output .print-score-grid th,.print-output .print-score-grid td{border:1px solid #333;height:9mm;padding:2px 6px}
   .print-output .print-score-grid thead th{height:auto;font-size:10px;text-transform:none;letter-spacing:0;color:#000}
   .print-output .print-score-grid thead th:not(:first-child){text-align:center}
