@@ -69,6 +69,11 @@ async function readBody(request) {
 
 function validateTournament(input) {
   if (!input || typeof input.name !== "string" || !input.name.trim()) return "Indica el nombre del torneo.";
+  for (const field of ["createdAt", "updatedAt"]) {
+    if (input[field] != null && (typeof input[field] !== "string" || !Number.isFinite(Date.parse(input[field])))) {
+      return "La fecha del torneo no es válida.";
+    }
+  }
   if (!Array.isArray(input.players) || input.players.length < 2 || input.players.length > 128) return "El torneo debe tener entre 2 y 128 jugadores.";
   if (input.players.some((player) => !player.name || !player.name.trim())) return "Todos los jugadores deben tener nombre.";
   if (!input.settings || ![1, 3, 5].includes(Number(input.settings.bestOf))) return "Formato de partido no válido.";
@@ -123,12 +128,13 @@ const server = http.createServer(async (request, response) => {
       const input = await readBody(request);
       const issue = validateTournament(input);
       if (issue) return sendJson(response, 400, { error: issue });
+      const now = new Date().toISOString();
       const tournament = {
         ...input,
         id: randomUUID(),
         name: input.name.trim(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: input.createdAt || now,
+        updatedAt: input.updatedAt || now,
         status: input.status === "completed" ? "completed" : "in_progress",
       };
       await updateTournaments((tournaments) => tournaments.push(tournament));

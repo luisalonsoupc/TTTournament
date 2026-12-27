@@ -145,7 +145,9 @@ async function restoreTournamentBackup(file) {
     method: "POST",
     body: JSON.stringify(tournament),
   });
-  await openTournament(restored.id);
+  if (await openTournament(restored.id) === false) {
+    throw new Error("La copia se recuperó, pero no se pudo abrir. Actualiza la lista de torneos.");
+  }
   toast("Torneo recuperado desde la copia de seguridad.");
 }
 
@@ -1151,7 +1153,15 @@ function renderScoreRows(match, first, second) {
   return `<div class="score-rows" style="--set-count:${match.sets.length}">${rows.join("")}</div>`;
 }
 
-function matchCard(tournament, match, scheduleIndex, editable, reorderable=false) {
+function renderPrintScoreGrid(first,second,setCount) {
+  const sets=Array.from({length:setCount},(_,index)=>index+1);
+  const headings=sets.map((set)=>`<th scope="col">Set ${set}</th>`).join("");
+  const rows=[first,second].map((name)=>`<tr><th scope="row">${escapeHtml(name)}</th>${sets.map((set)=>
+    `<td class="print-score-cell" aria-label="Set ${set} de ${escapeHtml(name)}"></td>`).join("")}</tr>`).join("");
+  return `<table class="print-score-grid"><colgroup><col><col span="${setCount}" class="print-set-columns"></colgroup><thead><tr><th scope="col">Jugador</th>${headings}</tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function matchCard(tournament, match, scheduleIndex, editable, reorderable=false, printScoreGrid=false) {
   const p1=match.player1Id?playerName(tournament,match.player1Id):match.bye?"BYE":"Por decidir";
   const p2=match.player2Id?playerName(tournament,match.player2Id):match.bye?"BYE":"Por decidir";
   const stageMatches=match.stage==="group"?[]:tournament.matches.filter((candidate)=>candidate.stage===match.stage);
@@ -1170,19 +1180,19 @@ function matchCard(tournament, match, scheduleIndex, editable, reorderable=false
     ?`<form class="umpire-form" data-umpire-form="${escapeHtml(match.id)}"><div class="field"><label>Árbitro<select name="umpire" required><option value="" disabled${eligible.some((player)=>player.id===match.umpireId)?"":" selected"}>Elige un jugador</option>${eligible.map((player)=>`<option value="${escapeHtml(player.id)}"${player.id===match.umpireId?" selected":""}>${escapeHtml(player.name)}</option>`).join("")}</select></label></div><div class="form-actions"><button type="button" class="button button-quiet" data-cancel-umpire>Cancelar</button><button class="button button-lime">Guardar árbitro</button></div></form>`:"";
   const reorderControls=reorderable?`<span class="match-reorder-controls"><span class="match-drag-handle" title="Arrastrar partido" aria-hidden="true">⠿</span><button type="button" class="match-move" data-move-match="up" aria-label="Mover partido arriba"${reorderable.index===0?" disabled":""}>↑</button><button type="button" class="match-move" data-move-match="down" aria-label="Mover partido abajo"${reorderable.index===reorderable.count-1?" disabled":""}>↓</button></span>`:"";
   return `<article class="match-card" data-match-id="${escapeHtml(match.id)}"><div class="match-top"><span class="badge ${match.status==="completed"?"done":"pending"}">${escapeHtml(stageLabel)}</span><span class="match-top-actions"><span class="subtle">${scheduleIndex?`Partido ${scheduleIndex} · `:""}${match.bye?"BYE":match.status==="completed"?"Finalizado":"Pendiente"}</span>${reorderControls}</span></div>
-    ${renderScoreRows(match,p1,p2)}
+    ${printScoreGrid?renderPrintScoreGrid(p1,p2,tournament.settings.bestOf):renderScoreRows(match,p1,p2)}
     <div class="match-result"><span class="scoreline">${match.bye?"Pasa por BYE":`Árbitro: ${escapeHtml(umpire)}`}</span>${umpireControls}
     ${match.status==="pending"||editable||match.status==="completed"&&match.sets.length&&!match.bye?`<button class="button button-outline" data-result="${match.id}">${match.status==="completed"?"Editar resultado":"Anotar resultado"}</button>`:""}</div>
     ${umpireForm}${state.editingMatch===match.id?scoreForm(tournament,match):""}</article>`;
 }
 
-function renderMatchList(tournament,matches,showScheduleNumbers=true) {
+function renderMatchList(tournament,matches,showScheduleNumbers=true,printScoreGrid=false) {
   let scheduleNumber=0;
   const ordered=orderedMatches(tournament,matches);
   const cards=ordered.map((match,index)=>{
     const number=showScheduleNumbers&&tournament.settings.singleTable&&match.player1Id&&match.player2Id?++scheduleNumber:null;
     return matchCard(tournament,match,number,canEditMatchResult(tournament,match),
-      ordered.length>1?{index,count:ordered.length}:false);
+      ordered.length>1?{index,count:ordered.length}:false,printScoreGrid);
   }).join("");
   return `<div class="match-list" data-match-list>${cards}</div>`;
 }
@@ -1393,7 +1403,7 @@ function renderPrintMatches(tournament,stage,all=false) {
     }).join("")}${standingsNote}`;
   }
   const empty=all?"No hay partidos en esta fase.":"No hay partidos pendientes de disputar.";
-  return matches.length?renderMatchList(tournament,matches):`<p>${empty}</p>`;
+  return matches.length?renderMatchList(tournament,matches,true,!all):`<p>${empty}</p>`;
 }
 
 function printTournament(tournament,stage,mode) {
@@ -1735,7 +1745,8 @@ async function openTournament(tournamentId) {
     state.editingMatch=null;
     state.editingUmpire=null;
     renderTournament();
-  }catch(error){toast(error.message);}
+    return true;
+  }catch(error){toast(error.message);return false;}
 }
 
 async function loadHome() {

@@ -73,6 +73,182 @@ test("permite recuperar una copia desde la pantalla inicial y muestra errores", 
   await input.listeners.change();
   assert.equal(message, "El archivo no contiene un JSON válido.");
   assert.equal(input.value, "");
+  homeContext.openTournament = async () => false;
+  input.files = [{ name: "torneo.json", size: backup.length, text: async () => backup }];
+  await input.listeners.change();
+  assert.match(message, /se recuperó, pero no se pudo abrir/);
+});
+
+function createInMemoryTournamentServer() {
+  const files = new Map();
+  let handler, nextId = 0;
+  const filesystem = {
+    async readFile(file) {
+      if (!files.has(file)) throw Object.assign(new Error("No existe"), { code: "ENOENT" });
+      return files.get(file);
+    },
+    async mkdir() {},
+    async writeFile(file, contents) { files.set(file, contents); },
+    async rename(from, to) { files.set(to, files.get(from)); files.delete(from); },
+  };
+  const serverContext = {
+    require: (name) => {
+      if (name === "node:http") return { createServer: (callback) => {
+        handler = callback;
+        return { listen() {} };
+      } };
+      if (name === "node:fs/promises") return filesystem;
+      if (name === "node:crypto") return { randomUUID: () => `00000000-0000-4000-8000-${String(++nextId).padStart(12, "0")}` };
+      return require(name);
+    },
+    process: { env: { DATA_DIR: path.join(__dirname, "virtual-data") }, pid: 123 },
+    __dirname: path.join(__dirname, ".."), Buffer, URL, console,
+  };
+  vm.createContext(serverContext);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8"), serverContext);
+  return async (url, options = {}) => {
+    const request = {
+      url, method: options.method || "GET", headers: { host: "localhost" },
+      async *[Symbol.asyncIterator]() { if (options.body) yield options.body; },
+    };
+    let status, body;
+    const response = {
+      headersSent: false,
+      writeHead(code) { status = code; this.headersSent = true; },
+      end(value) { body = value; },
+    };
+    await handler(request, response);
+    assert.ok(status, `La API no respondió a ${request.method} ${url}`);
+    return { status, ok: status >= 200 && status < 300, json: async () => JSON.parse(body) };
+  };
+}
+
+test("guarda y recupera íntegramente torneos en curso y finalizados sin modificar el original", async () => {
+  const fetch = createInMemoryTournamentServer();
+  let written = "", download;
+  const handle = { createWritable: async () => ({
+    write: async (contents) => { written = contents; }, close: async () => {},
+  }) };
+  const client = {
+    fetch, state: { tournament: null }, renderTournament() {},
+    window: { showSaveFilePicker: async () => handle },
+    toastElement: { textContent: "", classList: { add() {}, remove() {} } },
+    setTimeout() {}, Blob,
+    URL: { createObjectURL(blob) { download = blob; return "blob:test"; }, revokeObjectURL() {} },
+    document: { createElement: () => ({ click() {}, remove() {} }), body: { appendChild() {} } },
+  };
+  vm.createContext(client);
+  const backupFunctions = source.slice(source.indexOf("async function api"), source.indexOf("function shuffle"));
+  const openFunction = source.slice(source.indexOf("async function openTournament"), source.indexOf("async function loadHome"));
+  vm.runInContext(`${backupFunctions}; ${openFunction}; this.saveTournamentBackup=saveTournamentBackup; this.restoreTournamentBackup=restoreTournamentBackup;`, client);
+
+  const progress = rankedGroupTournament(3, 9);
+  progress.settings.bestOf = 3;
+  progress.settings.placementMatches = true;
+  progress.createdAt = "2024-03-01T10:00:00.000Z";
+  progress.updatedAt = "2024-03-02T11:00:00.000Z";
+  progress.extraData = { notas: "Conservar también datos adicionales", valores: [1, null, "á"] };
+  for (const match of progress.matches.filter((item) => item.stage === "group")) match.sets = [[11, 5], [11, 7]];
+  const groups = context.orderedMatches(progress, progress.matches.filter((match) => match.stage === "group"));
+  const opening = context.orderedMatches(progress, progress.matches.filter((match) => match.stage === "main"));
+  const consolationOpening = context.orderedMatches(progress, progress.matches.filter((match) => match.stage === "consolation"));
+  context.moveMatch(progress, groups[0].id, groups[2].id, true);
+  context.moveMatch(progress, opening[0].id, opening[2].id, true);
+  context.moveMatch(progress, consolationOpening[0].id, consolationOpening[1].id, true);
+  const playable = opening.find((match) => !match.bye);
+  const umpire = progress.players.find((player) => ![playable.player1Id, playable.player2Id].includes(player.id));
+  context.setMatchUmpire(progress, playable.id, umpire.id);
+  const finish = (tournament, match) => {
+    const updated = { ...match, bestOf: tournament.settings.bestOf };
+    context.setWinner(updated, [[11, 5], [11, 7]]);
+    Object.assign(match, { sets: updated.sets, winnerId: updated.winnerId, loserId: updated.loserId, status: updated.status });
+  };
+  for (let round = 1; round <= 4; round++) {
+    for (const match of progress.matches.filter((item) => item.stage === "main" && item.round === round && item.status === "pending")) finish(progress, match);
+    context.advanceBracket(progress, "main", round);
+  }
+  const placement = progress.matches.find((match) => match.stage === "placement");
+  assert.ok(placement);
+  finish(progress, placement);
+  const pool = progress.placementPools.find((item) => progress.matches.filter((match) => match.placementPoolId === item.id).length > 1);
+  assert.ok(pool);
+  const placementMatches = context.orderedMatches(progress, progress.matches.filter((match) => match.placementPoolId === pool.id));
+  context.moveMatch(progress, placementMatches[0].id, placementMatches[1].id, true);
+  const consolation = progress.matches.find((match) => match.stage === "consolation" && match.status === "pending");
+  finish(progress, consolation);
+  context.advanceBracket(progress, "consolation", 1);
+  context.updateTournamentStatus(progress);
+  assert.equal(progress.status, "in_progress");
+
+  const completed = JSON.parse(JSON.stringify(progress));
+  for (let round = 1; round <= 2; round++) {
+    for (const match of completed.matches.filter((item) => item.stage === "consolation" && item.round === round && item.status === "pending")) finish(completed, match);
+    context.advanceBracket(completed, "consolation", round);
+  }
+  for (const match of completed.matches.filter((item) => item.stage === "placement" && item.status === "pending")) finish(completed, match);
+  context.updateTournamentStatus(completed);
+  assert.equal(completed.status, "completed");
+
+  for (const original of [progress, completed]) {
+    const createdResponse = await fetch("/api/tournaments", { method: "POST", body: JSON.stringify(original) });
+    assert.equal(createdResponse.status, 201);
+    const created = await createdResponse.json();
+    assert.equal(created.createdAt, original.createdAt);
+    assert.equal(created.updatedAt, original.updatedAt);
+    written = "";
+    assert.equal(await client.saveTournamentBackup(created), true);
+    const backup = JSON.parse(written);
+    assert.deepEqual(backup.tournament, created);
+
+    delete client.window.showSaveFilePicker;
+    client.window.showDirectoryPicker = async () => ({ getFileHandle: async (_name, options) => {
+      if (!options?.create) throw Object.assign(new Error("No existe"), { name: "NotFoundError" });
+      return handle;
+    } });
+    written = "";
+    assert.equal(await client.saveTournamentBackup(created), true);
+    assert.deepEqual(JSON.parse(written).tournament, created);
+    delete client.window.showDirectoryPicker;
+    download = null;
+    assert.equal(await client.saveTournamentBackup(created), true);
+    assert.deepEqual(JSON.parse(await download.text()).tournament, created);
+    client.window.showSaveFilePicker = async () => handle;
+
+    const contents = JSON.stringify(backup);
+    await client.restoreTournamentBackup({ size: Buffer.byteLength(contents), text: async () => contents });
+    const restored = JSON.parse(JSON.stringify(client.state.tournament));
+    assert.notEqual(restored.id, created.id);
+    assert.deepEqual({ ...restored, id: created.id }, created);
+    assert.deepEqual(await (await fetch(`/api/tournaments/${restored.id}`)).json(), restored);
+    assert.deepEqual(await (await fetch(`/api/tournaments/${created.id}`)).json(), created);
+    const changed = { ...restored, name: "Copia modificada" };
+    await fetch(`/api/tournaments/${restored.id}`, { method: "PUT", body: JSON.stringify(changed) });
+    assert.deepEqual(await (await fetch(`/api/tournaments/${created.id}`)).json(), created);
+  }
+});
+
+test("mantiene los datos de las copias antiguas al migrar la configuración por grupo", () => {
+  const tournament = rankedGroupTournament(3, 8);
+  tournament.settings.mainQualifiers = 2;
+  tournament.settings.consolationQualifiers = 1;
+  tournament.matchOrders = { group: [tournament.matches[1].id, tournament.matches[0].id] };
+  const expected = JSON.parse(JSON.stringify(tournament));
+  expected.settings.mainQualifiers = 8;
+  delete expected.settings.consolationQualifiers;
+  const restored = context.validateBackup(JSON.parse(JSON.stringify({
+    format: "tt-minitorneo-backup", version: 1, tournament,
+  })));
+  assert.deepEqual(restored, expected);
+});
+
+test("la API rechaza fechas no válidas al recuperar un torneo", async () => {
+  const fetch = createInMemoryTournamentServer();
+  const tournament = { name: "Prueba", players: [{ name: "A" }, { name: "B" }],
+    settings: { bestOf: 1, mode: "knockout" }, createdAt: "fecha incorrecta" };
+  const response = await fetch("/api/tournaments", { method: "POST", body: JSON.stringify(tournament) });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /fecha/);
+  assert.deepEqual(await (await fetch("/api/tournaments")).json(), []);
 });
 
 test("distribuye seeds consecutivos en grupos diferentes", () => {
@@ -618,6 +794,46 @@ test("muestra los puntos de cada set junto al jugador correspondiente en listas 
     assert.equal(rows.length, 2);
     assert.match(rows[0], /Jugador A.*>11<\/span>.*>8<\/span>.*>12<\/span>/);
     assert.match(rows[1], /Jugador B.*>6<\/span>.*>11<\/span>.*>10<\/span>/);
+  }
+});
+
+test("imprime casillas vacías para todos los sets posibles solo en partidos pendientes", () => {
+  const players = [{ id: "a", name: "Ana & Alba" }, { id: "b", name: "Bea" },
+    { id: "c", name: "Celia" }, { id: "d", name: "Dani" }];
+  const group = context.createTournament({ name: "Grupos", players, settings: {
+    bestOf: 1, mode: "groups", groupCount: 1, groupMethod: "seed", mainQualifiers: 2,
+  } });
+  const playedGroup = group.matches[0];
+  Object.assign(playedGroup, { status: "completed", sets: [[11, 5]], winnerId: playedGroup.player1Id, loserId: playedGroup.player2Id });
+  const knockout = context.createTournament({ name: "Open", players, settings: {
+    bestOf: 1, mode: "knockout", consolation: true,
+  } });
+  const [played, pending] = knockout.matches;
+  Object.assign(played, { status: "completed", sets: [[11, 5]], winnerId: played.player1Id, loserId: played.player2Id });
+  knockout.matches.push(
+    { ...pending, id: "consolation", stage: "consolation" },
+    { ...pending, id: "placement-a", stage: "placement", placementFor: "main", placementPoolId: "a", placementStart: 3, placementEnd: 4 },
+    { ...pending, id: "placement-b", stage: "placement", placementFor: "consolation", placementPoolId: "b", placementStart: 3, placementEnd: 4 },
+    { ...pending, id: "bye", player2Id: null, status: "completed", bye: true, winnerId: pending.player1Id },
+  );
+  for (const bestOf of [1, 3, 5]) {
+    group.settings.bestOf = knockout.settings.bestOf = bestOf;
+    for (const [tournament, stage] of [[group, "group"], [knockout, "main"], [knockout, "consolation"]]) {
+      const expected = tournament.matches.filter((match) =>
+        (match.stage === stage || match.stage === "placement" && match.placementFor === stage) &&
+        match.status === "pending" && !match.bye && match.player1Id && match.player2Id);
+      const html = context.renderPrintMatches(tournament, stage);
+      const grids = [...html.matchAll(/<table class="print-score-grid">([\s\S]*?)<\/table>/g)].map((match) => match[1]);
+      assert.equal(grids.length, expected.length);
+      for (const grid of grids) {
+        assert.equal((grid.match(/<th scope="col">Set \d+<\/th>/g) || []).length, bestOf);
+        assert.equal((grid.match(/<th scope="row">/g) || []).length, 2);
+        assert.equal((grid.match(/<td class="print-score-cell"[^>]*><\/td>/g) || []).length, bestOf * 2);
+      }
+      assert.doesNotMatch(context.renderPrintMatches(tournament, stage, true), /print-score-grid/);
+      assert.doesNotMatch(context.renderMatchList(tournament, expected), /print-score-grid/);
+    }
+    assert.match(context.renderPrintMatches(group, "group"), /Ana &amp; Alba/);
   }
 });
 

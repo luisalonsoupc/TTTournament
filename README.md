@@ -12,7 +12,7 @@ Antes de anotar ningún resultado de eliminatorias o puestos, en cada Open se pu
 
 Al crear el torneo se puede activar la disputa de puestos. Al finalizar cada Open, los jugadores eliminados en la misma ronda juegan una liguilla para ordenar sus puestos; al completar todos los partidos se muestra la clasificación final. Open A y Open B se clasifican por separado y el orden general coloca primero Open A.
 
-Desde la gestión del torneo se puede descargar una copia JSON completa. En la pantalla inicial o en «Crear torneo», «Recuperar torneo» carga esa copia como un torneo independiente para continuar sin modificar el original.
+Desde la gestión del torneo se puede descargar una copia JSON completa. En la pantalla inicial o en «Crear torneo», «Recuperar torneo» carga esa copia como un torneo independiente, con un identificador nuevo y el resto de datos conservados, para continuar sin modificar el original.
 
 Los resultados de grupo pueden editarse mientras no haya resultados de eliminatorias; se recalculan las clasificaciones y se vuelve a preguntar si se generan los cuadros. Si estos se generaron pero aún no se anotó ningún resultado de eliminatoria, se pueden deshacer para corregir los grupos. En cada cuadro de eliminatorias solo se puede editar el último nivel jugado; los niveles posteriores se reconstruyen con los nuevos ganadores. Si eso reinicia un Open B ya jugado, la aplicación pide confirmación.
 
@@ -20,7 +20,7 @@ Para borrar cualquier resultado anotado, pulsa «Editar resultado», deja vacío
 
 Open A y Open B incluyen vista de lista y vista esquemática de árbol. El esquema muestra también todos los partidos futuros, con conexiones entre cada partido y el siguiente; los nombres que todavía no se conocen quedan en blanco. Se puede desplazar arrastrándolo con el ratón o con el dedo. Al guardar una copia, los navegadores compatibles abren un selector para elegir nombre y carpeta; en los demás se usa la descarga normal del navegador.
 
-En cada fase se pueden imprimir los partidos pendientes o todos los partidos con sus resultados; la impresión completa de grupos muestra la clasificación y los partidos de cada grupo juntos, sin reflejar el orden de juego. En cada Open también se puede imprimir el cuadro esquemático con los resultados actuales. Los puntos de cada set aparecen alineados a la derecha de cada jugador. Los cuadros grandes se reparten en hojas horizontales solapadas para conservar las conexiones y la legibilidad.
+En cada fase se pueden imprimir los partidos pendientes o todos los partidos con sus resultados; los pendientes incluyen casillas para anotar los puntos de cada set posible. La impresión completa de grupos muestra la clasificación y los partidos de cada grupo juntos, sin reflejar el orden de juego. En cada Open también se puede imprimir el cuadro esquemático con los resultados actuales. Los puntos de cada set aparecen alineados a la derecha de cada jugador. Los cuadros grandes se reparten en hojas horizontales solapadas para conservar las conexiones y la legibilidad.
 
 ## Ejecutar localmente
 
